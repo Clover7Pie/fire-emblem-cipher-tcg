@@ -151,6 +151,18 @@ function unitSymbols(state, unit) {
   const base = cardSymbolsOf(state, topCard(state, unit));
   treatedValues(state, codeOf(state, topUid(unit)), 'treatedAsSymbol', 'symbol', true, unit)
     .forEach(function (x) { if (!base.includes(x)) base.push(x); });
+  unitsOf(state, unit.owner).forEach(function (src) {
+    effectsFor(state, codeOf(state, topUid(src))).forEach(function (d) {
+      if (d.trigger !== 'aura' || !d.effect ||
+          d.effect.type !== 'treatedAsSymbol') return;
+      if (d.target === 'self' && src.id !== unit.id) return;
+      if (d.targetFilter &&
+          !unitMatchesFilter(state, src, unit, d.targetFilter)) return;
+      if (!conditionOk(state, src, d.condition, null)) return;
+      (d.effect.symbols || []).forEach(function (x) {
+        if (!base.includes(x)) base.push(x); });
+    });
+  });
   return base;
 }
 function unitNamesOf(state, unit) {
@@ -179,6 +191,9 @@ function affinitiesOf(state, unit) {
   return base;
 }
 function effectiveRange(state, unit) {
+  // 手動射程修正（manualRange）優先於自動效果/卡面；比照 manualPower 慣例：
+  // 回合結束不自動清除，由玩家在效果結束時手動清除（UI/README 明標）。
+  if (unit.manualRange) return unit.manualRange;
   if (unit.tempRange) return unit.tempRange;
   let r = topCard(state, unit).range;
   effectsFor(state, codeOf(state, topUid(unit))).forEach(function (d) {
@@ -208,6 +223,38 @@ function specConditionOk(state, p, cond) {
     return namesIntersect(unitNamesOf(state, u), cond.noAllyUnitNameAny);
   })) return false;
   if (cond.retreatMin != null && pl.retreat.length < cond.retreatMin) return false;
+  if (cond.minBonds != null && pl.bonds.length < cond.minBonds) return false;
+  if (cond.maxBonds != null && pl.bonds.length > cond.maxBonds) return false;
+  if (cond.orbsMin != null && pl.orbs.length < cond.orbsMin) return false;
+  if (cond.handMin != null && pl.hand.length < cond.handMin) return false;
+  if (cond.handMax != null && pl.hand.length > cond.handMax) return false;
+  if (cond.fewerOrEqualBondsThanOpponent && !(pl.bonds.length <= opp.bonds.length)) return false;
+  if (cond.fewerBondsThanOpponent && !(pl.bonds.length < opp.bonds.length)) return false;
+  if (cond.moreBondsThanOpponent && !(pl.bonds.length > opp.bonds.length)) return false;
+  if (cond.allyUnitNameAny && !unitsOf(state, p).some(function (u) {
+    return namesIntersect(unitNamesOf(state, u), cond.allyUnitNameAny); })) return false;
+  if (cond.allyAffinityCount) {
+    const c = cond.allyAffinityCount;
+    if (unitsOf(state, p).filter(function (u) {
+      return affinitiesOf(state, u).includes(c.affinity); }).length < c.min) return false;
+  }
+  if (cond.allySymbolCount) {
+    const c = cond.allySymbolCount;
+    if (unitsOf(state, p).filter(function (u) {
+      return unitSymbols(state, u).includes(c.symbol); }).length < c.min) return false;
+  }
+  if (cond.bondAffinityCount) {
+    const c = cond.bondAffinityCount;
+    if (pl.bonds.filter(function (b) {
+      return b.faceUp && cardAffinitiesOf(state, cardOf(state, b.uid)).includes(c.affinity);
+    }).length < c.min) return false;
+  }
+  if (cond.nonNamedAlliesMin) {
+    const c = cond.nonNamedAlliesMin;
+    if (unitsOf(state, p).filter(function (u) {
+      return !unitNamesOf(state, u).includes(c.unitName); }).length < c.min) return false;
+  }
+  if (cond.alliesMin != null && unitsOf(state, p).length < cond.alliesMin) return false;
   return true;
 }
 function deployCostOf(state, p, card) {
@@ -223,7 +270,7 @@ function deployCostOf(state, p, card) {
     const ef = d.effect;
     if (ef.type === 'deployCostSet' && specConditionOk(state, p, d.condition))
       cost = ef.amount;
-    if (ef.type === 'deployCostReduce' && specConditionOk(state, p, d.condition))
+    if (ef.type === 'deployCostReduce' && !ef.onlyClassChange && specConditionOk(state, p, d.condition))
       cost = Math.max(ef.min != null ? ef.min : 0, cost - ef.amount);
     if (ef.type === 'deployCostReducePerFaceUpOrb')
       cost = Math.max(ef.min != null ? ef.min : 0,
@@ -242,7 +289,7 @@ function classChangeCostOf(state, p, card) {
     if (ef.type === 'classChangeCostReducePerFaceUpOrb')
       cost = Math.max(ef.min != null ? ef.min : 1,
         cost - faceUpOrbCount(state, p));
-    if (ef.type === 'deployCostReduce' && ef.alsoClassChange &&
+    if (ef.type === 'deployCostReduce' && (ef.alsoClassChange || ef.onlyClassChange) &&
         specConditionOk(state, p, d.condition))
       cost = Math.max(ef.min != null ? ef.min : 0, cost - ef.amount);
     if (ef.type === 'deployCostSet' && ef.alsoClassChange &&
@@ -252,6 +299,7 @@ function classChangeCostOf(state, p, card) {
   return cost;
 }
 function unitDeployCost(state, unit) {
+  if (unit.deployCostTemp != null) return unit.deployCostTemp;
   return deployCostOf(state, unit.owner, topCard(state, unit));
 }
 
@@ -317,7 +365,7 @@ function createGame(opts) {
 function newUnit(state, owner, uid, row, isMC) {
   const id = 'u' + (state.nextUnitId++);
   // 移動消耗行動狀態（橫置），沒有獨立的 moved 旗標（綜合規則 17.1.2）。
-  const unit = { id, owner, stack: [uid], row, tapped: false, isMC: !!isMC, tempPower: 0, manualPower: 0 };
+  const unit = { id, owner, stack: [uid], row, tapped: false, isMC: !!isMC, tempPower: 0, manualPower: 0, manualSupport: 0, manualRange: null };
   state.units[id] = unit;
   return unit;
 }
@@ -642,6 +690,12 @@ function conditionOk(state, unit, cond, ctx) {
   if (cond.deployedAffinity && !(du && affinitiesOf(state, du).includes(cond.deployedAffinity))) return false;
   if (cond.deployedAffinityAny && !(du && cond.deployedAffinityAny.some(function (a) {
     return affinitiesOf(state, du).includes(a); }))) return false;
+  if (cond.deployedClassChange && !ctx.deployedClassChange) return false;
+  if (cond.supportUnitNameAny && !(ctx.supportCard &&
+      namesIntersect(cardUnitNames(state, ctx.supportCard), cond.supportUnitNameAny))) return false;
+  if (cond.noAllyUnitNameAny && unitsOf(state, unit.owner).some(function (u) {
+    return namesIntersect(unitNamesOf(state, u), cond.noAllyUnitNameAny); })) return false;
+  if (cond.attackerRowIs && !(ctx.attackerUnit && ctx.attackerUnit.row === cond.attackerRowIs)) return false;
   if (cond.deployedSymbol && !(du && unitSymbols(state, du).includes(cond.deployedSymbol))) return false;
   if (cond.deployedDeployCostMax != null || cond.deployedDeployCostMin != null ||
       cond.deployedDeployCostEqual != null) {
@@ -663,6 +717,58 @@ function conditionOk(state, unit, cond, ctx) {
   if (cond.deployedClassChanged && !ctx.deployedClassChange) return false;
   if (cond.deployedUnitNameAny && !(du && namesIntersect(unitNamesOf(state, du), cond.deployedUnitNameAny))) return false;
   if (cond.deployedOther && !(du && du.id !== unit.id)) return false;
+  if (cond.notClassChanged && unit.stack.length > 1 && card.classChangeCost != null) return false;
+  if (cond.moreBondsThanOpponent && !(pl.bonds.length > opp.bonds.length)) return false;
+  if (cond.totalUnitsEqual != null &&
+      unitsOf(state, owner).length + unitsOf(state, 1 - owner).length !== cond.totalUnitsEqual) return false;
+  if (cond.allyColorCount) {
+    const c = cond.allyColorCount;
+    const pool = c.other ? others : allies;
+    if (pool.filter(function (u) {
+      return cardColors(topCard(state, u)).includes(c.color); }).length < c.min) return false;
+  }
+  if (cond.bondAffinityCount) {
+    const c = cond.bondAffinityCount;
+    if (pl.bonds.filter(function (b) {
+      return b.faceUp && cardAffinitiesOf(state, cardOf(state, b.uid)).includes(c.affinity);
+    }).length < c.min) return false;
+  }
+  if (cond.otherAllyAttackMin) {
+    const c = cond.otherAllyAttackMin;
+    if (others.filter(function (u) {
+      return unitPower(state, u) >= c.attack; }).length < (c.min || 1)) return false;
+  }
+  if (cond.othersOnlyName && others.some(function (u) {
+    return !unitNamesOf(state, u).includes(cond.othersOnlyName); })) return false;
+  if (cond.enemiesMax != null && unitsOf(state, 1 - owner).length > cond.enemiesMax) return false;
+  if (cond.deployedUnitNameNot && !(du && !unitNamesOf(state, du).includes(cond.deployedUnitNameNot))) return false;
+  if (cond.alliesFewerThanEnemies && !(allies.length < unitsOf(state, 1 - owner).length)) return false;
+  if (cond.allyInRowCount) {
+    const c = cond.allyInRowCount;
+    const pool = c.other ? others : allies;
+    if (pool.filter(function (u) { return u.row === c.row; }).length < c.min) return false;
+  }
+  if (cond.enemyInRowCount) {
+    const c = cond.enemyInRowCount;
+    if (unitsOf(state, 1 - owner).filter(function (u) { return u.row === c.row; }).length < c.min) return false;
+  }
+  if (cond.mcRow) {
+    const mc = allies.find(function (u) { return u.isMC; });
+    if (!mc || mc.row !== cond.mcRow) return false;
+  }
+  if (cond.deployedSymbol && !(ctx.deployedUnit &&
+      unitSymbols(state, ctx.deployedUnit).includes(cond.deployedSymbol))) return false;
+  if (cond.movedUnitName && !(ctx.movedUnit &&
+      unitNamesOf(state, ctx.movedUnit).includes(cond.movedUnitName))) return false;
+  if (cond.noAllyUnitName && unitsOf(state, unit.owner).some(function (u) {
+    return unitNamesOf(state, u).includes(cond.noAllyUnitName); })) return false;
+  if (cond.defendingUnitNameNot && !(ctx.defendingUnit &&
+      !unitNamesOf(state, ctx.defendingUnit).includes(cond.defendingUnitNameNot))) return false;
+  if (cond.attackerUnitNameAny && !(ctx.attackerUnit &&
+      namesIntersect(unitNamesOf(state, ctx.attackerUnit), cond.attackerUnitNameAny))) return false;
+  if (cond.usedSkillThisTurn) {
+    if (!unit.usedSkills || unit.usedSkills[cond.usedSkillThisTurn] !== onceKeyOf(state)) return false;
+  }
   // support card conditions (CONT while supported; ctx.supportCard = card object)
   const sc = ctx.supportCard;
   if (cond.supportUnitNameAny && !(sc && namesIntersect(cardUnitNames(state, sc), cond.supportUnitNameAny))) return false;
@@ -672,6 +778,14 @@ function conditionOk(state, unit, cond, ctx) {
   if (cond.supportValueEqual != null && !(sc && num(sc.support) === cond.supportValueEqual)) return false;
   if (cond.supportSymbol && !(sc && cardSymbolsOf(state, sc).includes(cond.supportSymbol))) return false;
   if (cond.supportColor && !(sc && cardColors(sc).includes(cond.supportColor))) return false;
+  if (cond.supportAffinityNot && !(sc && !cardAffinitiesOf(state, sc).includes(cond.supportAffinityNot))) return false;
+  if (cond.supportSymbolNot && !(sc && !cardSymbolsOf(state, sc).includes(cond.supportSymbolNot))) return false;
+  if (cond.supportHasSkill && !(sc && (sc.skills || []).some(function (sk) {
+    return /SUPP|Support/.test(sk.text_en || ''); }))) return false;
+  if (cond.supportDeployCostMax != null && !(sc && sc.deployCost != null &&
+      num(sc.deployCost) <= cond.supportDeployCostMax)) return false;
+  if (cond.supportDeployCostMin != null && !(sc && sc.deployCost != null &&
+      num(sc.deployCost) >= cond.supportDeployCostMin)) return false;
   return true;
 }
 function effectsFor(state, code) { return (state.effects && state.effects[code]) || []; }
@@ -713,7 +827,7 @@ function auraPerCount(state, src, ef) {
         return unitNamesOf(state, u).includes(ef.unitName);
       }).length;
     case 'stackUnder':
-      return Math.max(0, unit.stack.length - 1);
+      return Math.max(0, src.stack.length - 1);
     case 'retreatNameCount':
       return pl.retreat.filter(function (uid) {
         return cardUnitNames(state, cardOf(state, uid)).includes(ef.unitName);
@@ -722,6 +836,19 @@ function auraPerCount(state, src, ef) {
       return pl.bonds.filter(function (b) {
         return b.faceUp && cardSymbolsOf(state, cardOf(state, b.uid)).includes(ef.symbol);
       }).length;
+    case 'affinityEnemies':
+      return unitsOf(state, 1 - owner).filter(function (u) {
+        return affinitiesOf(state, u).includes(ef.affinity); }).length;
+    case 'bondAffinity':
+      return pl.bonds.filter(function (b) {
+        return b.faceUp && cardAffinitiesOf(state, cardOf(state, b.uid)).includes(ef.affinity);
+      }).length;
+    case 'retreatAffinity':
+      return pl.retreat.filter(function (uid) {
+        return cardAffinitiesOf(state, cardOf(state, uid)).includes(ef.affinity);
+      }).length;
+    case 'enemyHand': return state.players[1 - owner].hand.length;
+    case 'faceDownOrbs': return pl.orbs.length - faceUpOrbCount(state, owner);
     default: return 1;
   }
 }
@@ -750,10 +877,17 @@ function auraPower(state, unit) {
   });
   return sum;
 }
+/* 支援力（卡面 + 手動修正 manualSupport）。手動修正以「被支援單位」計：
+   該單位戰鬥支援成功時加進支援加成；比照 manualPower，回合結束不自動清除。 */
+function supportValueOf(state, unit) {
+  return num(topCard(state, unit).support) + (unit.manualSupport || 0);
+}
 function unitPower(state, unit) {
   const c = topCard(state, unit);
   const temp = (unit.tempEffects || []).reduce(function (a, e) { return a + (e.amount || 0); }, 0);
-  return num(c.attack) + auraPower(state, unit) + (unit.tempPower || 0) + temp + (unit.manualPower || 0);
+  let v = num(c.attack) + auraPower(state, unit) + (unit.tempPower || 0) + temp + (unit.manualPower || 0);
+  if (unit.powerDoubleExpiresAfterPlayer != null) v *= 2;
+  return v;
 }
 
 /* ---------- target / card choice helpers ---------- */
@@ -763,6 +897,17 @@ function unitMatchesFilter(state, srcUnit, unit, f) {
   if (f.row && unit.row !== f.row) return false;
   if (f.sameRowAsSource && srcUnit && unit.row !== srcUnit.row) return false;
   if (f.notMC && unit.isMC) return false;
+  if (f.attackedThisTurn && unit.attackedTurnKey !== onceKeyOf(state)) return false;
+  if (f.hasSupportSkill) {
+    const top = cardOf(state, topUid(unit));
+    if (!(top.skills || []).some(function (sk) {
+      return /^(SUPP|\[SUPP\]|Support)/.test(sk.text_en || ''); })) return false;
+  }
+  if (f.hasSkillName) {
+    const top = cardOf(state, topUid(unit));
+    if (!(top.skills || []).some(function (sk) {
+      return sk.name_en === f.hasSkillName; })) return false;
+  }
   if (f.isMC && !unit.isMC) return false;
   if (f.affinity && !affinitiesOf(state, unit).includes(f.affinity)) return false;
   if (f.affinityAll && !f.affinityAll.every(function (a) {
@@ -774,6 +919,9 @@ function unitMatchesFilter(state, srcUnit, unit, f) {
   if (f.differentRow && srcUnit && unit.row === srcUnit.row) return false;
   if (f.affinityAny && !f.affinityAny.some(function (a) { return affinitiesOf(state, unit).includes(a); })) return false;
   if (f.symbol && !unitSymbols(state, unit).includes(f.symbol)) return false;
+  if (f.symbolAny && !f.symbolAny.some(function (x) { return unitSymbols(state, unit).includes(x); })) return false;
+  if (f.symbolAll && !f.symbolAll.every(function (x) { return unitSymbols(state, unit).includes(x); })) return false;
+  if (f.symbolLess && unitSymbols(state, unit).length) return false;
   if (f.color && !cardColors(card).includes(f.color)) return false;
   if (f.unitName && !unitNamesOf(state, unit).includes(f.unitName)) return false;
   if (f.unitNameAny && !namesIntersect(unitNamesOf(state, unit), f.unitNameAny)) return false;
@@ -818,12 +966,18 @@ function cardMatchesFilter(state, srcUnit, uid, f) {
   if (f.affinity && !cardAffinitiesOf(state, card).includes(f.affinity)) return false;
   if (f.affinityAny && !f.affinityAny.some(function (a) { return cardAffinitiesOf(state, card).includes(a); })) return false;
   if (f.symbol && !cardSymbolsOf(state, card).includes(f.symbol)) return false;
+  if (f.symbolAny && !f.symbolAny.some(function (x) { return cardSymbolsOf(state, card).includes(x); })) return false;
+  if (f.symbolAll && !f.symbolAll.every(function (x) { return cardSymbolsOf(state, card).includes(x); })) return false;
+  if (f.symbolLess && cardSymbolsOf(state, card).length) return false;
+  if (f.affinityAll && !f.affinityAll.every(function (a) { return cardAffinitiesOf(state, card).includes(a); })) return false;
   if (f.color && !cardColors(card).includes(f.color)) return false;
   if (f.sameUnitAsMC) {
     const mc = unitsOf(state, srcUnit.owner).find(function (u) { return u.isMC; });
     if (!mc || !namesIntersect(cardUnitNames(state, card), unitNamesOf(state, mc))) return false;
   }
   if (f.sameUnitAsSource && !namesIntersect(cardUnitNames(state, card), unitNamesOf(state, srcUnit))) return false;
+  if (f.supportSkillName && !(card.skills || []).some(function (sk) {
+    return sk.name_en === f.supportSkillName; })) return false;
   if (f.deployCostMin != null || f.deployCostMax != null || f.deployCostEqual != null) {
     const dc = deployCostOf(state, srcUnit.owner, card);
     if (dc == null) return false;
@@ -887,6 +1041,10 @@ function syncPendingChoice(state) {
 /* ---------- generic effect application ---------- */
 function applyEffect(state, srcUnit, def, ctx) {
   ctx = ctx || {};
+  if (def.name_en && state.units[srcUnit.id] === srcUnit) {
+    srcUnit.usedSkills = srcUnit.usedSkills || {};
+    srcUnit.usedSkills[def.name_en] = onceKeyOf(state);
+  }
   const owner = srcUnit.owner, ef = def.effect || {};
   const label = def.name_zh || def.name_en || def.id || '效果';
   const srcCode = ctx.sourceCode || codeOf(state, topUid(srcUnit));
@@ -910,24 +1068,55 @@ function applyEffect(state, srcUnit, def, ctx) {
   function chosenUnits() {
     if (ctx.chosenUnits && ctx.chosenUnits.length) return ctx.chosenUnits;
     if (ctx.chosenUnit) return [ctx.chosenUnit];
+    if (def.target === 'attackerUnit' && ctx.attackerUnit) return [ctx.attackerUnit];
+    if (def.target === 'deployedUnit' && ctx.deployedUnit) return [ctx.deployedUnit];
+    if (def.target === 'defendingUnit' && ctx.defendingUnit) return [ctx.defendingUnit];
+    if (def.target === 'movedUnit' && ctx.movedUnit) return [ctx.movedUnit];
     return [];
   }
   function moveUnit(unit) {
     if (!unit || !state.units[unit.id]) return;
+    const protectedMove = unit.cannotBeMovedExpiresAfterPlayer != null ||
+      unitsOf(state, unit.owner).some(function (src) {
+      return effectsFor(state, codeOf(state, topUid(src))).some(function (d) {
+        return d.trigger === 'aura' && d.effect &&
+          d.effect.type === 'cannotBeMoved' &&
+          (d.target !== 'self' || src.id === unit.id) &&
+          conditionOk(state, src, d.condition, null);
+      });
+    });
+    if (protectedMove) {
+      log(state, unit.owner, unitName(state, unit) + ' 不可被技能效果移動。', codeOf(state, topUid(unit)));
+      return;
+    }
     unit.row = unit.row === 'vanguard' ? 'rearguard' : 'vanguard';
     log(state, owner, '[' + label + '] ' + unitName(state, unit) + ' 移動至' + (unit.row === 'vanguard' ? '前衛' : '後衛') + '。', srcCode);
-    triggerEffects(state, unit, 'onMoved', {});
+    triggerEffects(state, unit, 'onMoved', { movedUnit: unit });
+    unitsOf(state, unit.owner).slice().forEach(function (u) {
+      if (u.id !== unit.id) triggerEffects(state, u, 'onAllyMoved', { movedUnit: unit });
+    });
     checkForcedMarch(state, unit.owner);
   }
   switch (ef.type) {
-    case 'composite':
-      (ef.steps || []).forEach(function (step) {
+    case 'composite': {
+      const steps = ef.steps || [];
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.condition && !conditionOk(state, srcUnit, step.condition, ctx)) continue;
         const stepDef = Object.assign({}, def, { effect: step });
         if (step.target) stepDef.target = step.target;
         if (step.targetFilter) stepDef.targetFilter = step.targetFilter;
+        if (step.type === 'sequential' && i < steps.length - 1) {
+          // 後續步驟等此選擇結算後才執行（thenSteps）
+          stepDef.effect = Object.assign({}, step,
+            { thenSteps: steps.slice(i + 1) });
+          applyEffect(state, srcUnit, stepDef, ctx);
+          break;
+        }
         applyEffect(state, srcUnit, stepDef, ctx);
-      });
+      }
       break;
+    }
     case 'power': {
       const t = def.target || 'self';
       if (t === 'self') powerTo(srcUnit, ef.amount || 0);
@@ -941,7 +1130,8 @@ function applyEffect(state, srcUnit, def, ctx) {
       else if (t === 'namedAlly') unitsOf(state, owner).forEach(function (u) {
         if (u.id !== srcUnit.id && def.targetFilter &&
             unitNamesOf(state, u).includes(def.targetFilter.unitName)) powerTo(u, ef.amount || 0); });
-      else if (t === 'chosen' || isChooseTarget(def)) chosenUnits().forEach(function (u) { powerTo(u, ef.amount || 0); });
+      else if (t === 'chosen' || t === 'attackerUnit' || t === 'movedUnit' ||
+               isChooseTarget(def)) chosenUnits().forEach(function (u) { powerTo(u, ef.amount || 0); });
       break;
     }
     case 'draw': drawCards(state, owner, ef.amount || 1); log(state, owner, '[' + label + '] 抽' + (ef.amount || 1) + '張。', srcCode); break;
@@ -949,9 +1139,11 @@ function applyEffect(state, srcUnit, def, ctx) {
       drawCards(state, owner, ef.amount || 1);
       log(state, owner, '[' + label + '] 抽' + (ef.amount || 1) + '張，請選' + (ef.discard || 1) + '張手牌送退避區。', srcCode);
       if (state.players[owner].hand.length) {
+        const nd = Math.min(ef.discard || 1, state.players[owner].hand.length);
         queueChoice(state, {
-          player: owner, kind: 'discardHand', optional: false, sourceCode: srcCode,
-          label: '[' + label + '] 選1張手牌送退避區',
+          player: owner, kind: 'discardHandMulti', optional: false, sourceCode: srcCode,
+          remaining: nd,
+          label: '[' + label + '] 選' + nd + '張手牌送退避區',
           candidateUids: state.players[owner].hand.slice(),
         });
       }
@@ -1062,11 +1254,13 @@ function applyEffect(state, srcUnit, def, ctx) {
     }
     case 'drawThenDeckTop': {
       drawCards(state, owner, ef.amount || 1);
-      log(state, owner, '[' + label + '] 抽' + (ef.amount || 1) + '張，請選1張手牌放牌組頂。', srcCode);
-      if (state.players[owner].hand.length) {
+      const np = Math.min(ef.place || 1, state.players[owner].hand.length);
+      log(state, owner, '[' + label + '] 抽' + (ef.amount || 1) + '張，請選' + np + '張手牌放牌組頂。', srcCode);
+      if (np > 0) {
         queueChoice(state, {
           player: owner, kind: 'handToDeckTop', optional: false, sourceCode: srcCode,
-          label: '[' + label + '] 選1張手牌放牌組頂',
+          remaining: np,
+          label: '[' + label + '] 選手牌放牌組頂',
           candidateUids: state.players[owner].hand.slice(),
         });
       }
@@ -1114,6 +1308,8 @@ function applyEffect(state, srcUnit, def, ctx) {
         : [srcUnit];
       targets.forEach(function (u) {
         u.canAttackBackLineExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
+        if (ef.anyRange) u.canAttackAnyRange = true;
+        if (ef.affinity) u.canAttackBackLineAffinity = ef.affinity;
       });
       log(state, owner, '[' + label + '] 可不計射程攻擊後衛。', srcCode);
       break;
@@ -1194,8 +1390,15 @@ function applyEffect(state, srcUnit, def, ctx) {
       log(state, owner, '[' + label + '] 翻開絆。', srcCode); break;
     }
     case 'flipChosenBond': {
-      const b = state.players[owner].bonds.find(function (x) { return x.uid === ctx.chosenUid; });
-      if (b) { b.faceUp = !b.faceUp; log(state, owner, '[' + label + '] 絆「' + cardName(state, b.uid) + '」翻為' + (b.faceUp ? '表側' : '裏側') + '。', srcCode); }
+      const uids = (ctx.chosenUids && ctx.chosenUids.length) ? ctx.chosenUids
+        : (ctx.chosenUid ? [ctx.chosenUid] : []);
+      uids.forEach(function (uid) {
+        const b = state.players[owner].bonds.find(function (x) { return x.uid === uid; });
+        if (b) {
+          b.faceUp = ef.to === 'up' ? true : ef.to === 'down' ? false : !b.faceUp;
+          log(state, owner, '[' + label + '] 絆「' + cardName(state, b.uid) + '」翻為' + (b.faceUp ? '表側' : '裏側') + '。', srcCode);
+        }
+      });
       break;
     }
     case 'addOrb': {
@@ -1422,12 +1625,17 @@ function applyEffect(state, srcUnit, def, ctx) {
               return (def.target !== 'otherAllies' || u.id !== srcUnit.id) &&
                 unitMatchesFilter(state, srcUnit, u, def.targetFilter);
             })
-          : [srcUnit];
+          : def.target === 'namedAlly'
+            ? unitsOf(state, owner).filter(function (u) {
+                return unitNamesOf(state, u).includes((def.targetFilter || {}).unitName); })
+            : def.target === 'chosen' || isChooseTarget(def) ? chosenUnits()
+            : [srcUnit];
         targets.forEach(function (u) {
           u.cannotEvadeExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
           u.cannotEvadeNonMCOnly = ef.type === 'noEvadeNonMC';
           u.cannotEvadeTargetCostMax = ef.targetDeployCostMax != null
             ? ef.targetDeployCostMax : null;
+          u.cannotEvadeAffinity = ef.targetAffinity || null;
         });
         log(state, owner, '[' + label + '] 攻擊不可迴避。', srcCode);
       }
@@ -1578,7 +1786,7 @@ function applyEffect(state, srcUnit, def, ctx) {
           codeOf(state, uid));
       });
       const cands = revealed.filter(function (uid) {
-        return cardMatchesFilter(state, owner, uid, def.targetFilter);
+        return cardMatchesFilter(state, srcUnit, uid, def.targetFilter);
       });
       if (cands.length) {
         queueChoice(state, {
@@ -1737,20 +1945,29 @@ function applyEffect(state, srcUnit, def, ctx) {
       };
       if (isCardTarget(subDef2)) {
         const cands = legalTargetCards(state, srcUnit, subDef2);
+        if (!cands.length && ef.thenSteps) {
+          applyEffect(state, srcUnit,
+            Object.assign({}, def, { effect: { type: 'composite', steps: ef.thenSteps } }), ctx);
+        }
         if (cands.length) queueChoice(state, {
           player: owner, kind: 'effectTargetCard',
-          optional: !!(ef.targetCount && ef.targetCount.upTo),
+          optional: !!ef.optional || !!(ef.targetCount && ef.targetCount.upTo),
           sourceCode: srcCode, label: '[' + label + '] 選1張卡',
           candidateUids: cands, def: subDef2, srcUnit, ctx: {},
+          thenSteps: ef.thenSteps || null,
         });
       } else {
         const cands = legalTargetUnits(state, srcUnit, subDef2);
+        if (!cands.length && ef.thenSteps) {
+          applyEffect(state, srcUnit,
+            Object.assign({}, def, { effect: { type: 'composite', steps: ef.thenSteps } }), ctx);
+        }
         if (cands.length) queueChoice(state, {
           player: owner, kind: 'effectTargetUnit',
-          optional: !!(ef.targetCount && ef.targetCount.upTo),
+          optional: !!ef.optional || !!(ef.targetCount && ef.targetCount.upTo),
           sourceCode: srcCode, label: '[' + label + '] 選1名單位',
           candidateUnitIds: cands.map(function (u) { return u.id; }),
-          def: subDef2, srcUnit, ctx: {},
+          def: subDef2, srcUnit, ctx: {}, thenSteps: ef.thenSteps || null,
         });
       }
       break;
@@ -1774,17 +1991,25 @@ function applyEffect(state, srcUnit, def, ctx) {
       break;
     }
     case 'handToBond': {
-      const pl = state.players[owner], uid = ctx.chosenUid;
-      const i = uid ? pl.hand.indexOf(uid) : -1; if (i < 0) break;
-      pl.hand.splice(i, 1); pl.bonds.push({ uid, faceUp: true });
-      log(state, owner, '[' + label + '] 將「' + cardName(state, uid) + '」放絆區（絆共' + pl.bonds.length + '）。', srcCode);
+      const pl = state.players[owner];
+      const uids = (ctx.chosenUids && ctx.chosenUids.length) ? ctx.chosenUids
+        : (ctx.chosenUid ? [ctx.chosenUid] : []);
+      uids.forEach(function (uid) {
+        const i = pl.hand.indexOf(uid); if (i < 0) return;
+        pl.hand.splice(i, 1); pl.bonds.push({ uid, faceUp: true });
+        log(state, owner, '[' + label + '] 將「' + cardName(state, uid) + '」放絆區（絆共' + pl.bonds.length + '）。', srcCode);
+      });
       break;
     }
     case 'discardChosen': {
-      const pl = state.players[owner], uid = ctx.chosenUid;
-      const i = uid ? pl.hand.indexOf(uid) : -1; if (i < 0) break;
-      pl.hand.splice(i, 1); pl.retreat.push(uid);
-      log(state, owner, '[' + label + '] 棄「' + cardName(state, uid) + '」。', srcCode);
+      const pl = state.players[owner];
+      const uids = (ctx.chosenUids && ctx.chosenUids.length) ? ctx.chosenUids
+        : (ctx.chosenUid ? [ctx.chosenUid] : []);
+      uids.forEach(function (uid) {
+        const i = pl.hand.indexOf(uid); if (i < 0) return;
+        pl.hand.splice(i, 1); pl.retreat.push(uid);
+        log(state, owner, '[' + label + '] 棄「' + cardName(state, uid) + '」。', srcCode);
+      });
       break;
     }
     case 'deployChosen': {
@@ -1837,6 +2062,253 @@ function applyEffect(state, srcUnit, def, ctx) {
       });
       break;
     }
+    case 'bondSelfDeploy': {
+      const uid = ctx.sourceUid;
+      const bi = state.players[owner].bonds.findIndex(function (b) { return b.uid === uid; });
+      if (bi >= 0) {
+        state.players[owner].bonds.splice(bi, 1);
+        const unit = newUnit(state, owner, uid, ef.row || 'vanguard', false);
+        if (ef.tapped) unit.tapped = true;
+        log(state, owner, '[' + label + '] 絆區卡登場：' + cardName(state, uid), srcCode);
+        if (!ef.row) queueChoice(state, {
+          player: owner, kind: 'moveUnit', optional: true, sourceCode: srcCode,
+          deployRowChoice: true,
+          label: '[' + label + '] 登場列選擇：可移動至後衛（不發動＝留在前衛）',
+          candidateUnitIds: [unit.id],
+        });
+        triggerEffects(state, unit, 'onDeploy', {});
+        triggerAllyDeploy(state, unit);
+        checkSameName(state, owner);
+      }
+      break;
+    }
+    case 'bondSelfToHand': {
+      const uid = ctx.sourceUid;
+      const bi = state.players[owner].bonds.findIndex(function (b) { return b.uid === uid; });
+      if (bi >= 0) {
+        state.players[owner].bonds.splice(bi, 1);
+        state.players[owner].hand.push(uid);
+        log(state, owner, '[' + label + '] 絆區卡回手牌：' + cardName(state, uid), srcCode);
+      }
+      break;
+    }
+    case 'bondSelfRetreat': {
+      const uid = ctx.sourceUid;
+      const bi = state.players[owner].bonds.findIndex(function (b) { return b.uid === uid; });
+      if (bi >= 0) {
+        state.players[owner].bonds.splice(bi, 1);
+        state.players[owner].retreat.push(uid);
+        log(state, owner, '[' + label + '] 絆區卡送退避區：' + cardName(state, uid), srcCode);
+      }
+      break;
+    }
+    case 'deployFromHandSelf': {
+      const uid = ctx.sourceUid;
+      const hi = state.players[owner].hand.indexOf(uid);
+      if (hi >= 0) {
+        state.players[owner].hand.splice(hi, 1);
+        const unit = newUnit(state, owner, uid, ef.row || 'vanguard', false);
+        if (ef.tapped) unit.tapped = true;
+        log(state, owner, '[' + label + '] 手牌卡登場：' + cardName(state, uid), srcCode);
+        if (!ef.row) queueChoice(state, {
+          player: owner, kind: 'moveUnit', optional: true, sourceCode: srcCode,
+          deployRowChoice: true,
+          label: '[' + label + '] 登場列選擇：可移動至後衛（不發動＝留在前衛）',
+          candidateUnitIds: [unit.id],
+        });
+        triggerEffects(state, unit, 'onDeploy', {});
+        triggerAllyDeploy(state, unit);
+        checkSameName(state, owner);
+      }
+      break;
+    }
+    case 'deployFromRetreatSelf': {
+      const uid = ctx.sourceUid;
+      const ri = state.players[owner].retreat.indexOf(uid);
+      if (ri >= 0) {
+        state.players[owner].retreat.splice(ri, 1);
+        const unit = newUnit(state, owner, uid, ef.row || 'vanguard', false);
+        if (ef.tapped) unit.tapped = true;
+        log(state, owner, '[' + label + '] 退避區卡登場：' + cardName(state, uid), srcCode);
+        if (!ef.row) queueChoice(state, {
+          player: owner, kind: 'moveUnit', optional: true, sourceCode: srcCode,
+          deployRowChoice: true,
+          label: '[' + label + '] 登場列選擇：可移動至後衛（不發動＝留在前衛）',
+          candidateUnitIds: [unit.id],
+        });
+        triggerEffects(state, unit, 'onDeploy', {});
+        triggerAllyDeploy(state, unit);
+        checkSameName(state, owner);
+      }
+      break;
+    }
+    case 'stackSelfOnNamedAlly': {
+      const uid = ctx.sourceUid;
+      const ally = unitsOf(state, owner).find(function (u) {
+        return unitNamesOf(state, u).includes(ef.unitName); });
+      const ri = state.players[owner].retreat.indexOf(uid);
+      const hi = state.players[owner].hand.indexOf(uid);
+      if (ally && (ri >= 0 || hi >= 0)) {
+        if (ri >= 0) state.players[owner].retreat.splice(ri, 1);
+        else state.players[owner].hand.splice(hi, 1);
+        ally.stack.push(uid);
+        ally.tempPower = 0; ally.tempEffects = []; ally.tempRange = null;
+        ally.tempAffinities = []; ally.usedEffects = {};
+        log(state, owner, '[' + label + '] 疊放轉職：' + cardName(state, uid), srcCode);
+        drawCards(state, owner, 1);
+        triggerEffects(state, ally, 'onDeploy', { deployedClassChange: true });
+        triggerAllyDeploy(state, ally, true);
+      }
+      break;
+    }
+    case 'moveOpponentMC': {
+      const mc = unitsOf(state, 1 - owner).find(function (u) { return u.isMC; });
+      if (mc) moveUnit(mc);
+      break;
+    }
+    case 'immuneDestroyEffect': {
+      const targets = def.target === 'namedAlly'
+        ? unitsOf(state, owner).filter(function (u) {
+            return unitNamesOf(state, u).includes((def.targetFilter || {}).unitName); })
+        : def.target === 'chosen' || isChooseTarget(def) ? chosenUnits()
+        : [srcUnit];
+      targets.forEach(function (u) {
+        if (state.units[u.id])
+          u.tempImmuneDestroySkillExpires = expiresAfter(ef.duration || 'turn');
+      });
+      log(state, owner, '[' + label + '] 不可被技能破壞。', srcCode);
+      break;
+    }
+    case 'powerDouble': {
+      srcUnit.powerDoubleExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
+      log(state, owner, '[' + label + '] 攻擊力加倍。', srcCode);
+      break;
+    }
+    case 'destroyAllEnemies': {
+      let destroyed = 0;
+      unitsOf(state, 1 - owner).slice().forEach(function (u) {
+        if (ef.filter && !unitMatchesFilter(state, srcUnit, u, ef.filter)) return;
+        const r = destroyUnit(state, u, srcUnit, false, 1, true);
+        if (r === 'destroyed' || r === 'orb') destroyed++;
+      });
+      ctx.destroyedCount = destroyed;
+      log(state, owner, '[' + label + '] 破壞敵方' + destroyed + '名。', srcCode);
+      checkMcDefeat(state);
+      break;
+    }
+    case 'powerPerDestroyed': {
+      const amt = (ef.amount || 10) * (ctx.destroyedCount || 0);
+      if (amt) {
+        srcUnit.tempPower = (srcUnit.tempPower || 0) + amt;
+        srcUnit.tempPowerExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
+      }
+      log(state, owner, '[' + label + '] 攻擊力+' + amt + '。', srcCode);
+      break;
+    }
+    case 'moveAllToRow': {
+      [owner, 1 - owner].forEach(function (pl2) {
+        unitsOf(state, pl2).slice().forEach(function (u) {
+          if (u.row !== ef.row) moveUnit(u);
+        });
+      });
+      break;
+    }
+    case 'groupProtection': {
+      unitsOf(state, owner).forEach(function (u) {
+        if (ef.filter && !unitMatchesFilter(state, srcUnit, u, ef.filter)) return;
+        u.tempImmuneDestroySkillExpires = expiresAfter(ef.duration || 'opponentTurnEnd');
+        u.cannotBeMovedExpiresAfterPlayer = expiresAfter(ef.duration || 'opponentTurnEnd');
+      });
+      log(state, owner, '[' + label + '] 味方不可被技能破壞/移動。', srcCode);
+      break;
+    }
+    case 'retreatToBond': {
+      (ctx.chosenUids && ctx.chosenUids.length ? ctx.chosenUids : (ctx.chosenUid ? [ctx.chosenUid] : [])).forEach(function (uid) {
+        const i = state.players[owner].retreat.indexOf(uid);
+        if (i >= 0) {
+          state.players[owner].retreat.splice(i, 1);
+          state.players[owner].bonds.push({ uid, faceUp: true });
+          log(state, owner, '[' + label + '] 退避區卡放絆區：' + cardName(state, uid), srcCode);
+          scanZoneTriggers(state, owner, 'bond', 'bondPlacedSelf', { onlyUid: uid });
+        }
+      });
+      break;
+    }
+    case 'revealOpponentTopCostTapDraw': {
+      const opp = 1 - owner;
+      const top = state.players[opp].deck[0];
+      if (top) {
+        const card = cardOf(state, top);
+        log(state, owner, '[' + label + '] 公開對手牌組頂「' + cardName(state, top) + '」。', srcCode);
+        if ((card.deployCost || 0) >= (ef.minCost || 0) && !srcUnit.tapped) {
+          queueChoice(state, {
+            player: owner, kind: 'optionalEffect', optional: true,
+            sourceCode: srcCode,
+            label: '[' + label + '] 可橫置此單位抽' + (ef.draw || 1) + '張',
+            def: { name_en: def.name_en, name_zh: def.name_zh,
+              effect: { type: 'composite', steps: [
+                { type: 'tapSelf' }, { type: 'draw', amount: ef.draw || 1 }] } },
+            srcUnit, ctx,
+          });
+        }
+      }
+      break;
+    }
+    case 'deployCostSetTemp': {
+      chosenUnits().forEach(function (u) {
+        u.deployCostTemp = ef.amount;
+        u.deployCostTempExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
+      });
+      log(state, owner, '[' + label + '] 出撃費用變為' + ef.amount + '。', srcCode);
+      break;
+    }
+    case 'millTopPowerPerName': {
+      let gained = 0;
+      for (let i = 0; i < (ef.amount || 1); i++) {
+        const uid = takeTop(state, owner);
+        if (!uid) break;
+        state.players[owner].retreat.push(uid);
+        log(state, owner, '[' + label + '] 牌組頂「' + cardName(state, uid) + '」送退避區。', srcCode);
+        if (cardUnitNames(state, cardOf(state, uid)).includes(ef.unitName))
+          gained += ef.power || 10;
+      }
+      if (gained) {
+        srcUnit.tempPower = (srcUnit.tempPower || 0) + gained;
+        srcUnit.tempPowerExpiresAfterPlayer = expiresAfter(ef.duration || 'turn');
+      }
+      break;
+    }
+    case 'lookTopChooseRetreatRestTop': {
+      const pl = state.players[owner];
+      const revealed = pl.deck.splice(0, Math.min(ef.amount || 2, pl.deck.length));
+      if (revealed.length) queueChoice(state, {
+        player: owner, kind: 'lookTopRetreatRest', optional: true,
+        sourceCode: srcCode,
+        label: '[' + label + '] 可選1張牌組頂卡送退避區，其餘放回牌組頂',
+        candidateUids: revealed.slice(), revealed,
+      });
+      break;
+    }
+    case 'addTopToBond': {
+      for (let i = 0; i < (ef.amount || 1); i++) {
+        const u = takeTop(state, owner);
+        if (u) {
+          state.players[owner].bonds.push({ uid: u, faceUp: ef.faceDown ? false : true });
+          log(state, owner, '[' + label + '] 牌組頂「' + cardName(state, u) + '」放絆區。', srcCode);
+        }
+      }
+      break;
+    }
+    case 'opponentRevealHand': {
+      const opp = 1 - owner;
+      if (state.players[opp].hand.length) queueChoice(state, {
+        player: opp, kind: 'revealOpponentHand', optional: false,
+        sourceCode: srcCode,
+        label: '[' + label + '] 對手選1張手牌公開',
+        candidateUids: state.players[opp].hand.slice(),
+      });
+      break;
+    }
     case 'deployCostEqualsOrbs': break; // spec：deployCostOf 參照
     case 'treatedAsSymbol': case 'treatedAsAffinity': case 'treatedAsUnitName':
       break; // 常駐視為：由 unitSymbols/affinitiesOf/unitNamesOf 參照
@@ -1849,6 +2321,14 @@ function triggerEffects(state, unit, trigger, ctx) {
   ctx = ctx || {};
   effectsFor(state, codeOf(state, topUid(unit))).forEach(function (def) {
     if (def.trigger !== trigger) return;
+    if (/^Anti-/.test(def.name_en || '') && unitsOf(state, 1 - unit.owner)
+        .some(function (src) {
+          return effectsFor(state, codeOf(state, topUid(src))).some(function (ad) {
+            return ad.trigger === 'aura' && ad.effect &&
+              ad.effect.type === 'loseAntiAffinity' &&
+              conditionOk(state, src, ad.condition, null);
+          });
+        })) return;
     if (!conditionOk(state, unit, def.condition, ctx)) return;
     if (def.oncePerTurn) {
       unit.usedEffects = unit.usedEffects || {};
@@ -1908,6 +2388,31 @@ function triggerAllyDeploy(state, deployedUnit, isClassChange) {
   unitsOf(state, 1 - deployedUnit.owner).slice().forEach(function (u) {
     triggerEffects(state, u, 'onEnemyDeploy', { deployedUnit });
   });
+  scanZoneTriggers(state, deployedUnit.owner, 'hand', 'handOnAllyDeploy',
+    { deployedUnit, deployedClassChange: !!isClassChange });
+  if (isClassChange)
+    scanZoneTriggers(state, deployedUnit.owner, 'hand',
+      'handOnAllyClassChange', { deployedUnit });
+}
+/* 區域觸發（phase5）：手牌/退避區/絆區卡的 SPEC/BOND AUTO 觸發。
+   以 pseudo-unit 走 triggerEffects（費用/可選/選目標流程共用）。 */
+function scanZoneTriggers(state, player, zone, trigger, ctx) {
+  const pl = state.players[player];
+  const uids = zone === 'hand' ? pl.hand.slice()
+    : zone === 'retreat' ? pl.retreat.slice()
+    : pl.bonds.map(function (b) { return b.uid; });
+  uids.forEach(function (uid) {
+    if (ctx && ctx.onlyUid && uid !== ctx.onlyUid) return;
+    const defs = effectsFor(state, codeOf(state, uid))
+      .filter(function (d) { return d.trigger === trigger; });
+    if (!defs.length) return;
+    const mc = unitsOf(state, player).find(function (u) { return u.isMC; });
+    const pseudo = { id: zone + '-' + uid, owner: player, stack: [uid],
+      row: mc ? mc.row : 'vanguard', tapped: false, tempPower: 0,
+      isMC: false };
+    triggerEffects(state, pseudo, trigger,
+      Object.assign({}, ctx || {}, { sourceUid: uid }));
+  });
 }
 function allowsMultipleSameName(state, unit, name) {
   return effectsFor(state, codeOf(state, topUid(unit))).some(function (d) {
@@ -1951,7 +2456,10 @@ function costTapAllyCandidates(state, unit, spec) {
     if (spec.other && u.id === unit.id) return false;
     if (u.tapped) return false;
     if (spec.affinity && !affinitiesOf(state, u).includes(spec.affinity)) return false;
+    if (spec.affinityAny && !spec.affinityAny.some(function (a) { return affinitiesOf(state, u).includes(a); })) return false;
     if (spec.symbol && !unitSymbols(state, u).includes(spec.symbol)) return false;
+    if (spec.symbolAny && !spec.symbolAny.some(function (x) { return unitSymbols(state, u).includes(x); })) return false;
+    if (spec.sameRowAsSource && u.row !== unit.row) return false;
     if (spec.color && !cardColors(topCard(state, u)).includes(spec.color)) return false;
     if (spec.unitNameAny && !namesIntersect(unitNamesOf(state, u), spec.unitNameAny)) return false;
     if (spec.deployCostMax != null) {
@@ -1982,7 +2490,14 @@ function canPayCost(state, unit, cost) {
     const mc = unitsOf(state, unit.owner).find(function (u) { return u.isMC; });
     if (!mc || mc.tapped) return false;
   }
-  if (cost.sendBondToRetreat && pl.bonds.length < cost.sendBondToRetreat) return false;
+  if (cost.sendBondToRetreat) {
+    const pool = pl.bonds.filter(function (b) {
+      return cardMatchesFilter(state, unit, b.uid, cost.sendBondFilter); });
+    if (pool.length < cost.sendBondToRetreat) return false;
+  }
+  if (cost.sendFaceUpBondToRetreat &&
+      pl.bonds.filter(function (b) { return b.faceUp; }).length < cost.sendFaceUpBondToRetreat) return false;
+  if (cost.millTopCost && !pl.deck.length && !pl.retreat.length) return false;
   if (cost.sendFaceDownBondToRetreat &&
       pl.bonds.filter(function (b) { return !b.faceUp; }).length < cost.sendFaceDownBondToRetreat) return false;
   if (cost.flipOrbUp && pl.orbs.filter(function (o) { return !orbFaceUp(o); }).length < cost.flipOrbUp) return false;
@@ -2009,7 +2524,9 @@ function canPayCost(state, unit, cost) {
     const g = cost.growthStack;
     const zone = g.zone === 'hand' ? pl.hand : pl.retreat;
     const pool = zone.filter(function (uid) {
-      return cardUnitNames(state, cardOf(state, uid)).includes(g.unitName);
+      return g.unitNames
+        ? namesIntersect(cardUnitNames(state, cardOf(state, uid)), g.unitNames)
+        : cardUnitNames(state, cardOf(state, uid)).includes(g.unitName);
     });
     if (pool.length < g.count) return false;
   }
@@ -2089,10 +2606,15 @@ function validateAndPayCost(state, unit, cost, action) {
     if (!mcToTap || mcToTap.tapped) return '主人公已橫置，無法支付費用';
   }
   let sendBondIndexes = [];
-  const sendBondNeed = (cost.sendBondToRetreat || 0) + (cost.sendFaceDownBondToRetreat || 0);
+  const sendBondNeed = (cost.sendBondToRetreat || 0) +
+    (cost.sendFaceDownBondToRetreat || 0) + (cost.sendFaceUpBondToRetreat || 0);
   if (sendBondNeed) {
     const poolIdx = pl.bonds.map(function (b, i) { return i; }).filter(function (i) {
-      return !cost.sendFaceDownBondToRetreat || !pl.bonds[i].faceUp;
+      if (cost.sendFaceDownBondToRetreat && pl.bonds[i].faceUp) return false;
+      if (cost.sendFaceUpBondToRetreat && !pl.bonds[i].faceUp) return false;
+      if (cost.sendBondFilter &&
+          !cardMatchesFilter(state, unit, pl.bonds[i].uid, cost.sendBondFilter)) return false;
+      return true;
     });
     if (poolIdx.length < sendBondNeed) return '絆不足以支付費用';
     sendBondIndexes = Array.isArray(action.sendBondIndexes) ? action.sendBondIndexes.slice()
@@ -2153,7 +2675,9 @@ function validateAndPayCost(state, unit, cost, action) {
     const g = cost.growthStack;
     const zone = g.zone === 'hand' ? pl.hand : pl.retreat;
     const pool = zone.filter(function (uid) {
-      return cardUnitNames(state, cardOf(state, uid)).includes(g.unitName);
+      return g.unitNames
+        ? namesIntersect(cardUnitNames(state, cardOf(state, uid)), g.unitNames)
+        : cardUnitNames(state, cardOf(state, uid)).includes(g.unitName);
     });
     if (pool.length < g.count) return 'Growth 費用卡不足';
     growthUids = pool.slice(0, g.count);
@@ -2265,11 +2789,31 @@ function validateAndPayCost(state, unit, cost, action) {
     log(state, p, '支付費用：橫置' + tapNamedIds.map(function (id) {
       return unitName(state, state.units[id]); }).join('、') + '。');
   }
+  if (cost.millTopCost) {
+    for (let i = 0; i < (cost.millTopCost.amount || 1); i++) {
+      const uid = takeTop(state, p);
+      if (!uid) break;
+      if (cost.millTopCost.to === 'boundless') pl.infinite.push(uid);
+      else pl.retreat.push(uid);
+      log(state, p, '支付費用：牌組頂「' + cardName(state, uid) + '」送至' +
+        (cost.millTopCost.to === 'boundless' ? '無限區' : '退避區') + '。');
+    }
+  }
+  // 破壞/退避自身費用（phase5 集中處理，含選目標待選路徑；目標已先指定）
+  if (cost.destroySelf && state.units[unit.id]) destroyUnit(state, unit, null, false);
+  if (cost.retreatSelf && state.units[unit.id]) {
+    destroyUnit(state, unit, null, true); checkMcDefeat(state);
+  }
   return null;
 }
 
 function destroyUnit(state, unit, killerUnit, isRetreatEffect, orbBreakCount, bySkillEffect) {
   const owner = unit.owner, pl = state.players[owner];
+  if (bySkillEffect && unit.tempImmuneDestroySkillExpires != null) {
+    log(state, owner, unitName(state, unit) + ' 不可被技能破壞（暫時效果）。',
+      codeOf(state, topUid(unit)));
+    return 'immune';
+  }
   if (bySkillEffect && effectsFor(state, codeOf(state, topUid(unit))).some(
       function (d) {
         return d.trigger === 'aura' && d.effect &&
@@ -2346,6 +2890,10 @@ function startTurn(state, p) {
   if (!isFirstTurnOfGame) drawCards(state, p, 1);
   else log(state, p, '先攻第一回合：開始階段不抽牌。');
   unitsOf(state, p).slice().forEach(function (u) { triggerEffects(state, u, 'onTurnStart', {}); });
+  unitsOf(state, 1 - p).slice().forEach(function (u) { triggerEffects(state, u, 'onOpponentTurnStart', {}); });
+  scanZoneTriggers(state, p, 'hand', 'handOnTurnStart', {});
+  scanZoneTriggers(state, p, 'hand', 'handOnBondPhaseStart', {});
+  scanZoneTriggers(state, p, 'retreat', 'retreatOnBondPhaseStart', {});
   state.phase = 'bond';
   log(state, p, '— 第' + state.turn + '回合（' + state.players[p].name + '）絆階段 —');
   checkEmptyDeckDefeat(state);
@@ -2399,13 +2947,22 @@ function expireTempEffects(state, endingPlayer) {
       return typeof a === 'string' || a.expiresAfterPlayer !== endingPlayer;
     });
     if (u.cannotEvadeExpiresAfterPlayer === endingPlayer) u.cannotEvadeExpiresAfterPlayer = null;
-    if (u.canAttackBackLineExpiresAfterPlayer === endingPlayer) u.canAttackBackLineExpiresAfterPlayer = null;
+    if (u.canAttackBackLineExpiresAfterPlayer === endingPlayer) {
+      u.canAttackBackLineExpiresAfterPlayer = null;
+      u.canAttackAnyRange = null; u.canAttackBackLineAffinity = null;
+    }
     if (u.orbBreakExpiresAfterPlayer === endingPlayer) {
       u.orbBreakAmount = null; u.orbBreakExpiresAfterPlayer = null;
     }
     if (u.cannotCriticalExpiresAfterPlayer === endingPlayer) u.cannotCriticalExpiresAfterPlayer = null;
     if (u.cannotEvadeSelfExpiresAfterPlayer === endingPlayer) u.cannotEvadeSelfExpiresAfterPlayer = null;
     if (u.tempAntiAffinity && u.tempAntiAffinity.expiresAfterPlayer === endingPlayer) u.tempAntiAffinity = null;
+    if (u.tempImmuneDestroySkillExpires === endingPlayer) u.tempImmuneDestroySkillExpires = null;
+    if (u.powerDoubleExpiresAfterPlayer === endingPlayer) u.powerDoubleExpiresAfterPlayer = null;
+    if (u.cannotBeMovedExpiresAfterPlayer === endingPlayer) u.cannotBeMovedExpiresAfterPlayer = null;
+    if (u.deployCostTempExpiresAfterPlayer === endingPlayer) {
+      u.deployCostTempExpiresAfterPlayer = null; u.deployCostTemp = null; }
+
     if (u.supportFailExpiresAfterPlayer === endingPlayer) u.supportFailExpiresAfterPlayer = null;
     if (u.tempDefensePowerExpiresAfterPlayer === endingPlayer) {
       u.tempDefensePower = 0; u.tempDefensePowerExpiresAfterPlayer = null;
@@ -2470,6 +3027,7 @@ function dispatch(state, action) {
         unitsOf(state, p).slice().forEach(function (u) {
           triggerEffects(state, u, 'onBondPlaced', { bondCard: cardOf(state, action.uid) });
         });
+        scanZoneTriggers(state, p, 'bond', 'bondPlacedSelf', { onlyUid: action.uid });
       } else log(state, p, '跳過放絆。');
       state.bondPlaced = true; state.phase = 'deploy';
       log(state, p, '出撃階段（可用費用上限＝絆' + state.players[p].bonds.length + '）。');
@@ -2547,7 +3105,7 @@ function dispatch(state, action) {
         return err(bondRequirementText(card) + '才能升級/轉職');
       pl.hand.splice(i, 1); state.deployedCost += cost;
       // 14.2.2：卡片狀態（含橫置/所在區域）全部繼承，不重置；
-      // 14.2.3：被修正的卡片資訊回復（清 tempPower/usedEffects；manualPower 為手動修正工具，保留並明標）。
+      // 14.2.3：被修正的卡片資訊回復（清 tempPower/usedEffects；manualPower/manualSupport/manualRange 為手動修正工具，保留並明標，玩家自行清除）。
       target.stack.push(action.uid);
       target.tempPower = 0; target.tempEffects = []; target.tempRange = null;
       target.tempAffinities = []; target.usedEffects = {};
@@ -2573,7 +3131,10 @@ function dispatch(state, action) {
       if (unit.tapped) return err('該單位已橫置（行動済），無法移動');
       unit.row = unit.row === 'vanguard' ? 'rearguard' : 'vanguard';
       unit.tapped = true;
-      triggerEffects(state, unit, 'onMoved', {});
+      triggerEffects(state, unit, 'onMoved', { movedUnit: unit });
+      unitsOf(state, p).slice().forEach(function (u) {
+        if (u.id !== unit.id) triggerEffects(state, u, 'onAllyMoved', { movedUnit: unit });
+      });
       log(state, p, unitName(state, unit) + ' 移動至' + (unit.row === 'vanguard' ? '前衛' : '後衛') + '並橫置。', codeOf(state, topUid(unit)));
       checkForcedMarch(state, p); // 回合玩家不觸發（9.6 只限非回合玩家）
       return ok();
@@ -2635,10 +3196,107 @@ function dispatch(state, action) {
       if (costErr) return err(costErr);
       log(state, p, '發動[起] ' + (def.name_zh || def.name_en || ''), codeOf(state, topUid(unit)));
       if (def.oncePerTurn) { unit.usedEffects = unit.usedEffects || {}; unit.usedEffects[def.id] = onceKeyOf(state); }
-      // 破壞/退避自身費用在效果結算前支付（目標已先指定，不受影響）
-      if (def.cost && def.cost.destroySelf) destroyUnit(state, unit, null, false);
-      if (def.cost && def.cost.retreatSelf) { destroyUnit(state, unit, null, true); checkMcDefeat(state); }
       applyEffect(state, unit, def, ctx);
+      checkEmptyDeckDefeat(state);
+      return ok();
+    }
+
+    case 'activateBond':
+    case 'activateHand': {
+      if (state.phase !== 'action' || p !== state.active) return err('不在行動階段');
+      const pl = state.players[p];
+      const isBond = action.type === 'activateBond';
+      const uid = action.uid;
+      let bondEntry = null;
+      if (isBond) {
+        bondEntry = pl.bonds.find(function (b) { return b.uid === uid; });
+        if (!bondEntry) return err('絆區中沒有這張卡');
+      } else if (!pl.hand.includes(uid)) return err('手牌中沒有這張卡');
+      const code = codeOf(state, uid);
+      const defs = effectsFor(state, code).filter(function (d) {
+        return d.trigger === (isBond ? 'bondActivate' : 'handActivate'); });
+      const def = defs[action.effectIndex || 0];
+      if (!def) return err('此卡沒有已自動定義的' + (isBond ? '絆區' : '手牌') + '[起]效果');
+      if (isBond && def.cost && def.cost.flipSelfBond && !bondEntry.faceUp)
+        return err('此絆卡為裏側，無法翻面支付費用');
+      const mc = unitsOf(state, p).find(function (u) { return u.isMC; });
+      const pseudo = { id: (isBond ? 'bond-' : 'hand-') + uid, owner: p,
+        stack: [uid], row: mc ? mc.row : 'vanguard', tapped: false,
+        tempPower: 0, isMC: false };
+      if (!conditionOk(state, pseudo, def.condition, {})) return err('效果條件未滿足');
+      state.usedBondHand = state.usedBondHand || {};
+      const onceKey = uid + ':' + def.id;
+      if (def.oncePerTurn && state.usedBondHand[onceKey] === onceKeyOf(state))
+        return err('此效果每回合只能使用1次');
+      const ctx = { chosenRow: action.targetRow, sourceUid: uid };
+      if (isChooseTarget(def)) {
+        const upTo = (def.targetCount && typeof def.targetCount === 'object')
+          ? def.targetCount.upTo : null;
+        const multi = def.targetCount === 'any' || upTo != null || (def.targetCount || 1) > 1;
+        if (isCardTarget(def)) {
+          const legal = legalTargetCards(state, pseudo, def);
+          const chosen = multi ? (action.targetUids || [])
+            : (action.targetUid ? [action.targetUid] : []);
+          if (!multi && chosen.length !== 1)
+            return err('此效果須指定目標卡（targetUid），合法目標 ' + legal.length + ' 張');
+          if (multi && upTo != null && chosen.length > upTo)
+            return err('此效果最多指定 ' + upTo + ' 張目標卡');
+          if (multi && upTo == null && def.targetCount !== 'any' && chosen.length !== def.targetCount)
+            return err('此效果須指定 ' + def.targetCount + ' 張目標卡');
+          if (new Set(chosen).size !== chosen.length ||
+              chosen.some(function (u) { return legal.indexOf(u) < 0; }))
+            return err('目標卡指定不正確（不符合效果條件）');
+          ctx.chosenUid = chosen[0] || null; ctx.chosenUids = chosen;
+        } else {
+          const legal = legalTargetUnits(state, pseudo, def);
+          const chosenIds = multi ? (action.targetUnitIds || [])
+            : (action.targetUnitId ? [action.targetUnitId] : []);
+          if (!multi && chosenIds.length !== 1)
+            return err('此效果須指定目標單位（targetUnitId），合法目標 ' + legal.length + ' 名');
+          if (multi && upTo != null && chosenIds.length > upTo)
+            return err('此效果最多指定 ' + upTo + ' 名目標單位');
+          if (multi && upTo == null && def.targetCount !== 'any' && chosenIds.length !== def.targetCount)
+            return err('此效果須指定 ' + def.targetCount + ' 名目標單位');
+          if (new Set(chosenIds).size !== chosenIds.length ||
+              chosenIds.some(function (id) { return !legal.some(function (u) { return u.id === id; }); }))
+            return err('目標單位指定不正確（不符合效果條件）');
+          ctx.chosenUnits = chosenIds.map(function (id) { return state.units[id]; });
+          ctx.chosenUnit = ctx.chosenUnits[0] || null;
+        }
+      }
+      // self cost first (with rollback if other costs fail)
+      const snapshot = {
+        hand: pl.hand.slice(), bonds: pl.bonds.map(function (b) {
+          return { uid: b.uid, faceUp: b.faceUp }; }),
+        retreat: pl.retreat.slice(), boundless: (pl.boundless || []).slice(),
+        deck: pl.deck.slice(),
+      };
+      const cost = Object.assign({}, def.cost || {});
+      if (cost.flipSelfBond) { bondEntry.faceUp = false; delete cost.flipSelfBond; }
+      if (cost.sendSelfRetreat) {
+        pl.hand = pl.hand.filter(function (u) { return u !== uid; });
+        pl.retreat.push(uid); delete cost.sendSelfRetreat;
+      }
+      if (cost.sendSelfBoundless) {
+        pl.hand = pl.hand.filter(function (u) { return u !== uid; });
+        pl.boundless = pl.boundless || []; pl.boundless.push(uid);
+        delete cost.sendSelfBoundless;
+      }
+      if (cost.selfDeckTop) {
+        pl.hand = pl.hand.filter(function (u) { return u !== uid; });
+        pl.deck.unshift(uid); delete cost.selfDeckTop;
+      }
+      const costErr = validateAndPayCost(state, pseudo, cost, action);
+      if (costErr) {
+        pl.hand = snapshot.hand; pl.bonds = snapshot.bonds;
+        pl.retreat = snapshot.retreat; pl.boundless = snapshot.boundless;
+        pl.deck = snapshot.deck;
+        return err(costErr);
+      }
+      log(state, p, '發動' + (isBond ? '[絆]' : '[手]') + ' ' +
+        (def.name_zh || def.name_en || ''), code);
+      if (def.oncePerTurn) state.usedBondHand[onceKey] = onceKeyOf(state);
+      applyEffect(state, pseudo, def, ctx);
       checkEmptyDeckDefeat(state);
       return ok();
     }
@@ -2650,7 +3308,7 @@ function dispatch(state, action) {
       if (atk.tapped) return err('攻擊單位已橫置');
       const dist = attackDistance(atk, def);
       if (!rangeIncludes(effectiveRange(state, atk), dist) &&
-          !(canAttackBackLineAura(state, atk, def) && def.row === 'rearguard'))
+          !canAttackBackLineAura(state, atk, def))
         return err('射程不足：距離' + dist + '，射程' + (effectiveRange(state, atk) || '-'));
       if (cannotBeAttacked(state, def, atk)) return err('該單位不可被攻擊（常駐效果）');
       if (!def.isMC && cannotAttackNonMC(state, atk))
@@ -2667,7 +3325,9 @@ function dispatch(state, action) {
         noCritical: false,
         noEvade: !!(atk.cannotEvadeExpiresAfterPlayer != null && !atk.cannotEvadeNonMCOnly &&
           (atk.cannotEvadeTargetCostMax == null ||
-           unitDeployCost(state, def) <= atk.cannotEvadeTargetCostMax)),
+           unitDeployCost(state, def) <= atk.cannotEvadeTargetCostMax) &&
+          (!atk.cannotEvadeAffinity ||
+           affinitiesOf(state, def).includes(atk.cannotEvadeAffinity))),
         noEvadeNonMC: !!(atk.cannotEvadeExpiresAfterPlayer != null && atk.cannotEvadeNonMCOnly),
         orbBreak: atk.orbBreakAmount || 1,
       };
@@ -2713,23 +3373,36 @@ function dispatch(state, action) {
           });
         } else {
           combat[side + 'SupportOk'] = true;
-          combat[side + 'SupportBonus'] = num(sc.support); // 支援力 X（null）以 0 計
+          combat[side + 'SupportBonus'] = num(sc.support) + (unit.manualSupport || 0); // 支援力 X（null）以 0 計；含手動支援力修正
           unitsOf(state, owner).forEach(function (src) {
-            if (src.id === unit.id) return;
             effectsFor(state, codeOf(state, topUid(src))).forEach(function (d) {
               if (d.trigger !== 'aura' || !d.effect ||
                   d.effect.type !== 'supportValueAura') return;
+              if (d.effect.selfOnly) { if (src.id !== unit.id) return; }
+              else if (src.id === unit.id) return;
               if (!conditionOk(state, src, d.condition, null)) return;
               if (d.effect.affinity &&
                   !cardAffinitiesOf(state, sc).includes(d.effect.affinity)) return;
+              if (d.effect.symbol &&
+                  !cardSymbolsOf(state, sc).includes(d.effect.symbol)) return;
               combat[side + 'SupportBonus'] += d.effect.amount || 0;
               log(state, owner, '[' + (d.name_zh || d.name_en) + '] 支援力+' +
                 (d.effect.amount || 0) + '。', codeOf(state, topUid(src)));
             });
           });
-          log(state, owner, '支援成功：' + cardName(state, uid) + '，支援力+' + num(sc.support) + '。', sc.code);
+          log(state, owner, '支援成功：' + cardName(state, uid) + '，支援力+' + num(sc.support) +
+            (unit.manualSupport ? '（含手動修正' + (unit.manualSupport > 0 ? '+' : '') + unit.manualSupport + '）' : '') + '。', sc.code);
           // support-success effects defined on the support card itself
-          effectsFor(state, sc.code).filter(function (d) { return d.trigger === 'onSupportSuccess'; })
+          const suppNullified = unitsOf(state, 1 - owner).some(function (src) {
+            return effectsFor(state, codeOf(state, topUid(src))).some(function (d) {
+              return d.trigger === 'aura' && d.effect &&
+                d.effect.type === 'supportSkillNullify' &&
+                conditionOk(state, src, d.condition, null);
+            });
+          });
+          if (suppNullified) log(state, owner, '支援技能被失效。', sc.code);
+          effectsFor(state, sc.code).filter(function (d) {
+            return d.trigger === 'onSupportSuccess' && !suppNullified; })
             .forEach(function (d) {
               // temporary pseudo-unit so applyEffect can log/owner correctly
               const pseudo = { id: 'support-' + uid, owner, stack: [uid], row: unit.row, tapped: false, tempPower: 0 };
@@ -2808,6 +3481,20 @@ function dispatch(state, action) {
           targetUnit: atk, defendingUnit: def,
         });
       });
+      if (def.isMC) scanZoneTriggers(state, 1 - p, 'hand', 'handOnMcAttacked', {
+        attackerUnit: atk, defendingUnit: def, combat });
+      unitsOf(state, p).slice().forEach(function (u) {
+        if (u.id !== atk.id) triggerEffects(state, u, 'onAllyAttack', {
+          combatPowerBonus: combat.combatPowerBonus, combat,
+          attackerUnit: atk, defendingUnit: def, targetUnit: def,
+        });
+      });
+      unitsOf(state, 1 - p).slice().forEach(function (u) {
+        if (u.id !== def.id) triggerEffects(state, u, 'onEnemyAttack', {
+          combatPowerBonus: combat.combatPowerBonus, combat,
+          attackerUnit: atk, defendingUnit: def, targetUnit: atk,
+        });
+      });
       log(state, null, '目前戰鬥力：攻擊方' + combatPower(state, 'atk') + ' vs 防禦方' + combatPower(state, 'def') + '。攻擊方可宣告必殺攻擊。');
       return ok();
     }
@@ -2827,7 +3514,17 @@ function dispatch(state, action) {
         // 18.4.1.2.1.1：把「此時點戰鬥力」（含已加算支援力）固定加算，非即時翻倍；
         // 之後戰鬥力再變動不跟著翻倍。手牌張數修正例外（18.4.1.2.1.1.1）：
         // 費用牌已先棄掉，此時 combatPower 以棄牌後手牌張數計算光環，正是條文要求。
-        c.criticalBonus = combatPower(state, 'atk');
+        let critMult = 2;
+        unitsOf(state, p).forEach(function (src) {
+          if (src.id !== atk.id) return;
+          effectsFor(state, codeOf(state, topUid(src))).forEach(function (d) {
+            if (d.trigger === 'aura' && d.effect &&
+                d.effect.type === 'criticalMultiplier' &&
+                conditionOk(state, src, d.condition, null))
+              critMult = Math.max(critMult, d.effect.multiplier || 2);
+          });
+        });
+        c.criticalBonus = combatPower(state, 'atk') * (critMult - 1);
         c.critical = true;
         log(state, p, '必殺攻擊！棄' + cardName(state, action.uid) + '，戰鬥力+' + c.criticalBonus + '（合計' + combatPower(state, 'atk') + '）。', codeOf(state, action.uid));
         triggerEffects(state, atk, 'onCritical', { combat: c });
@@ -2921,7 +3618,14 @@ function auraProtection(state, defender, attacker, type) {
       if (t === 'namedAlly' && !(d.targetFilter &&
           unitNamesOf(state, defender).includes(d.targetFilter.unitName))) return false;
       if (['self', 'otherAllies', 'allAllies', 'mainCharacter', 'namedAlly'].indexOf(t) < 0) return false;
+      if (d.targetFilter && t !== 'namedAlly' &&
+          !unitMatchesFilter(state, src, defender, d.targetFilter)) return false;
       if (!conditionOk(state, src, d.condition, { targetUnit: attacker })) return false;
+      if (d.effect.attackerAffinityAny && !(attacker &&
+          d.effect.attackerAffinityAny.some(function (a) {
+            return affinitiesOf(state, attacker).includes(a); }))) return false;
+      if (d.effect.attackerNotMC && (!attacker || attacker.isMC)) return false;
+      if (d.effect.defenderAffinity && !affinitiesOf(state, defender).includes(d.effect.defenderAffinity)) return false;
       if (d.effect.defenderDeployCostMax != null) {
         const dc = unitDeployCost(state, defender);
         if (dc == null || dc > d.effect.defenderDeployCostMax) return false;
@@ -2988,12 +3692,21 @@ function applyAuraCombatFlags(state, combat, atk, def) {
   if (def.cannotEvadeSelfExpiresAfterPlayer != null) combat.noEvade = true;
 }
 function canAttackBackLineAura(state, unit, defender) {
-  if (unit.canAttackBackLineExpiresAfterPlayer != null) return true;
+  if (unit.canAttackBackLineExpiresAfterPlayer != null) {
+    if (unit.canAttackAnyRange) return true;
+    if (unit.canAttackBackLineAffinity && !(defender &&
+        affinitiesOf(state, defender).includes(unit.canAttackBackLineAffinity)))
+      return false;
+    return !!(defender && defender.row === 'rearguard');
+  }
   return effectsFor(state, codeOf(state, topUid(unit))).some(function (d) {
-    return d.trigger === 'aura' && d.effect && d.effect.type === 'canAttackBackLine' &&
-      (!d.effect.affinity || (defender &&
-        affinitiesOf(state, defender).includes(d.effect.affinity))) &&
-      conditionOk(state, unit, d.condition, null);
+    if (!(d.trigger === 'aura' && d.effect &&
+          d.effect.type === 'canAttackBackLine' &&
+          conditionOk(state, unit, d.condition, null))) return false;
+    if (d.effect.affinity && !(defender &&
+        affinitiesOf(state, defender).includes(d.effect.affinity))) return false;
+    if (d.effect.anyRange) return true;
+    return !!(defender && defender.row === 'rearguard');
   });
 }
 function cannotAttackNonMC(state, unit) {
@@ -3090,7 +3803,37 @@ function resolveCombat(state) {
       triggerEffects(state, unit, 'onDeploy', {});
       triggerAllyDeploy(state, unit);
       checkSameName(state, owner);
-    } else pl.retreat.push(uid);
+    } else {
+      let disposition = null;
+      const supportedOk = owner === c.attackerPlayer ? c.atkSupportOk : c.defSupportOk;
+      if (supported && state.units[supported.id] && supportedOk) {
+        effectsFor(state, codeOf(state, topUid(supported))).forEach(function (d) {
+          if (disposition || d.trigger !== 'aura' || !d.effect) return;
+          if (['supportToBond', 'supportToHand', 'supportToDeckTop']
+            .indexOf(d.effect.type) < 0) return;
+          if (d.effect.onlyCritical && !c.critical) return;
+          if (d.effect.unitName &&
+              !cardUnitNames(state, cardOf(state, uid)).includes(d.effect.unitName)) return;
+          if (!conditionOk(state, supported, d.condition,
+              { supportCard: cardOf(state, uid), combat: c })) return;
+          disposition = { type: d.effect.type, name: d.name_zh || d.name_en,
+            sourceCode: codeOf(state, topUid(supported)) };
+        });
+      }
+      if (disposition) {
+        queueChoice(state, {
+          player: owner, kind: 'supportDisposition', optional: true,
+          sourceCode: disposition.sourceCode,
+          label: '[' + disposition.name + '] 可將支援卡「' + cardName(state, uid) +
+            '」改放' + (disposition.type === 'supportToBond' ? '絆區' :
+              disposition.type === 'supportToHand' ? '手牌' : '牌組頂') +
+            '（不發動＝進退避區）',
+          candidateUids: [uid], disposition: disposition.type,
+        });
+      } else {
+        pl.retreat.push(uid);
+      }
+    }
   });
   if (atk && state.units[atk.id] && atk.destroyAfterAttack) {
     atk.destroyAfterAttack = false;
@@ -3115,14 +3858,62 @@ function resolveCombat(state) {
 }
 
 /* ---------- pending choice resolution ---------- */
+/* 多目標待選（phase5）：effectTargetUnit/Card 依 def.targetCount 累積選擇。
+   exact N 必選滿（候選不足時以已選結算）；upTo N / any 可隨時以不選結束，
+   已選部分照常結算。費用只在第一次選擇時支付。 */
+function choicePickLimits(def) {
+  const tc = def && def.targetCount;
+  if (tc === 'any') return { max: Infinity, exact: null };
+  if (tc && typeof tc === 'object' && tc.upTo != null)
+    return { max: tc.upTo, exact: null };
+  if (typeof tc === 'number' && tc > 1) return { max: tc, exact: tc };
+  return { max: 1, exact: 1 };
+}
+function requeueAccumulatedChoice(state, choice, extra) {
+  const next = Object.assign({}, choice, extra);
+  queueChoice(state, next);
+  const q = state.pendingChoices.pop();
+  state.pendingChoices.splice(1, 0, q);
+}
+/* 手動牌組搜尋（manualDeckSearch）：選擇者看自己牌組選卡，對手只從 log/prompt
+   看到「搜尋牌組中/已選N張」，不露卡名卡圖（加入手牌/裏側絆時 log 不寫卡名）。
+   結束（選滿/少選取消）一律以 state._rng 洗牌：P2P 雙方同種子+同 action 序列，
+   RNG 消耗順序一致，洗牌結果雙方一致、不 desync。 */
+const MANUAL_SEARCH_DEST_ZH = { hand: '手牌', bond: '絆區（表側）',
+  bondFaceDown: '絆區（裏側）', retreat: '退避區', infinite: '無限區',
+  deployVanguard: '前衛登場', deployRearguard: '後衛登場' };
+function finishManualSearch(state, choice) {
+  const pl = state.players[choice.player];
+  shuffle(pl.deck, state._rng);
+  log(state, choice.player, '（手動處理）搜尋牌組結束：已選' + (choice.picked || 0) +
+    '張至' + (MANUAL_SEARCH_DEST_ZH[choice.destination] || '手牌') +
+    '，牌組洗牌（剩' + pl.deck.length + '張）。', choice.sourceCode || null);
+}
 function resolveChoice(state, action) {
   const choice = state.pendingChoice;
+  function applyThenSteps() {
+    if (choice.thenSteps && choice.thenSteps.length && choice.srcUnit) {
+      applyEffect(state, choice.srcUnit,
+        Object.assign({}, choice.def,
+          { effect: { type: 'composite', steps: choice.thenSteps } }),
+        choice.ctx || {});
+    }
+  }
   if (!choice) return err('目前沒有待選擇的效果');
   if (action.player !== choice.player) return err('現在由對手選擇，請等待');
   const p = choice.player, pl = state.players[p];
   const hasUnit = !!action.unitId, hasUid = !!action.uid;
   if (!hasUnit && !hasUid) {
     if (!choice.optional) return err('此選擇不可取消，必須選1個');
+    if (choice.kind === 'supportDisposition') {
+      state.players[p].retreat.push(choice.candidateUids[0]);
+      log(state, p, '支援卡進入退避區：' + cardName(state, choice.candidateUids[0]) + '。',
+        codeOf(state, choice.candidateUids[0]));
+    }
+    if (choice.kind === 'lookTopRetreatRest') {
+      choice.revealed.slice().reverse().forEach(function (u) {
+        state.players[p].deck.unshift(u); });
+    }
     if (choice.kind === 'revealTopPick') {
       (choice.revealed || []).forEach(function (uid) { pl.retreat.push(uid); });
     }
@@ -3133,16 +3924,56 @@ function resolveChoice(state, action) {
       pl.deck.push(uid);
       log(state, p, '「' + cardName(state, uid) + '」放牌組頂。', codeOf(state, uid));
     }
-    log(state, p, '不發動：' + choice.label + '。', choice.sourceCode || null);
+    if ((choice.kind === 'effectTargetUnit' || choice.kind === 'effectTargetCard') &&
+        ((choice.accumulatedUnitIds || []).length ||
+         (choice.accumulatedUids || []).length)) {
+      if (choice.def.cost && !choice.costPaid) {
+        const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
+        if (costErr) return err(costErr);
+      }
+      const ctx = Object.assign({}, choice.ctx, {
+        chosenUnit: (choice.accumulatedUnitIds || [])
+          .map(function (id) { return state.units[id]; }).filter(Boolean)[0] || null,
+        chosenUnits: (choice.accumulatedUnitIds || [])
+          .map(function (id) { return state.units[id]; }).filter(Boolean),
+        chosenUid: (choice.accumulatedUids || [])[0] || null,
+        chosenUids: choice.accumulatedUids || [],
+      });
+      log(state, p, choice.label + '：已選' +
+        (ctx.chosenUnits.length || ctx.chosenUids.length) + '個，結束選擇。',
+        choice.sourceCode || null);
+      applyEffect(state, choice.srcUnit, choice.def, ctx);
+      applyThenSteps();
+    } else if (choice.kind === 'manualDeckSearch') {
+      finishManualSearch(state, choice); // 少選/取消：保留已選，照樣洗牌
+    } else {
+      log(state, p, '不發動：' + choice.label + '。', choice.sourceCode || null);
+      applyThenSteps();
+    }
   } else if (choice.kind === 'moveUnit' || choice.kind === 'keepUnit' ||
              choice.kind === 'effectTargetUnit') {
     if (!choice.candidateUnitIds || !choice.candidateUnitIds.includes(action.unitId))
       return err('選擇的單位不在合法候選中');
     const unit = state.units[action.unitId];
     if (!unit) return err('選擇的單位已不在場');
-    if (choice.kind === 'moveUnit') {
+    if (choice.kind === 'moveUnit' && !choice.deployRowChoice &&
+        unitsOf(state, unit.owner).some(function (src) {
+          return effectsFor(state, codeOf(state, topUid(src))).some(function (d) {
+            return d.trigger === 'aura' && d.effect &&
+              d.effect.type === 'cannotBeMoved' &&
+              (d.target !== 'self' || src.id === unit.id) &&
+              conditionOk(state, src, d.condition, null);
+          });
+        })) {
+      log(state, p, choice.label + '：不可被技能效果移動。');
+    } else if (choice.kind === 'moveUnit') {
       unit.row = unit.row === 'vanguard' ? 'rearguard' : 'vanguard';
-      if (!choice.deployRowChoice) triggerEffects(state, unit, 'onMoved', {});
+      if (!choice.deployRowChoice) {
+        triggerEffects(state, unit, 'onMoved', { movedUnit: unit });
+        unitsOf(state, unit.owner).slice().forEach(function (u) {
+          if (u.id !== unit.id) triggerEffects(state, u, 'onAllyMoved', { movedUnit: unit });
+        });
+      }
       log(state, p, choice.label + '：' + unitName(state, unit) + ' 移動至' +
         (unit.row === 'vanguard' ? '前衛' : '後衛') + '。', choice.sourceCode || null);
       checkForcedMarch(state, unit.owner);
@@ -3156,12 +3987,36 @@ function resolveChoice(state, action) {
       log(state, p, '同名處理（9.2）：保留「' + unitName(state, unit) + '」，其餘進退避區。');
       checkForcedMarch(state, p);
     } else {
-      const ctx = Object.assign({}, choice.ctx, { chosenUnit: unit, chosenUnits: [unit] });
-      if (choice.def.cost) {
-        const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
-        if (costErr) return err(costErr);
+      const acc = (choice.accumulatedUnitIds || []).concat([action.unitId]);
+      const lim = choicePickLimits(choice.def);
+      const remaining = (choice.candidateUnitIds || []).filter(function (id) {
+        return acc.indexOf(id) < 0 && state.units[id];
+      });
+      if (acc.length < lim.max && remaining.length) {
+        if (choice.def.cost && !choice.costPaid) {
+          const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
+          if (costErr) return err(costErr);
+        }
+        requeueAccumulatedChoice(state, choice, {
+          candidateUnitIds: remaining,
+          accumulatedUnitIds: acc, costPaid: true,
+          optional: lim.exact == null,
+          label: (choice.baseLabel || choice.label) + '（已選' + acc.length +
+            (lim.exact ? '/' + lim.exact : '') + '）',
+          baseLabel: choice.baseLabel || choice.label,
+        });
+      } else {
+        const units = acc.map(function (id) { return state.units[id]; })
+          .filter(Boolean);
+        const ctx = Object.assign({}, choice.ctx,
+          { chosenUnit: units[0] || null, chosenUnits: units });
+        if (choice.def.cost && !choice.costPaid) {
+          const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
+          if (costErr) return err(costErr);
+        }
+        applyEffect(state, choice.srcUnit, choice.def, ctx);
+        applyThenSteps();
       }
-      applyEffect(state, choice.srcUnit, choice.def, ctx);
     }
   } else if (choice.kind === 'discardHand' || choice.kind === 'handToBond' ||
              choice.kind === 'handToDeckTop' || choice.kind === 'retreatOwnTop' ||
@@ -3183,6 +4038,15 @@ function resolveChoice(state, action) {
       if (i < 0) return err('選擇的卡已不在手牌');
       pl.hand.splice(i, 1); pl.deck.push(action.uid);
       log(state, p, choice.label + '：「' + cardName(state, action.uid) + '」放牌組頂。', choice.sourceCode || null);
+      if (choice.remaining > 1 && pl.hand.length) {
+        queueChoice(state, {
+          player: p, kind: 'handToDeckTop', optional: false,
+          sourceCode: choice.sourceCode, remaining: choice.remaining - 1,
+          label: choice.label, candidateUids: pl.hand.slice(),
+        });
+        const q = state.pendingChoices.pop();
+        state.pendingChoices.splice(1, 0, q);
+      }
     } else if (choice.kind === 'retreatOwnTop') {
       const i = pl.deck.indexOf(action.uid);
       if (i < 0) return err('該卡已不在牌組');
@@ -3195,13 +4059,40 @@ function resolveChoice(state, action) {
       opp.deck.splice(i, 1); opp.retreat.push(action.uid);
       log(state, p, choice.label + '：送退避區。', choice.sourceCode || null);
     } else {
-      const ctx = Object.assign({}, choice.ctx,
-        { chosenUid: action.uid, chosenUids: [action.uid], chosenRow: action.targetRow });
-      if (choice.def.cost) {
-        const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
-        if (costErr) return err(costErr);
+      const acc = (choice.accumulatedUids || []).concat([action.uid]);
+      const lim = choicePickLimits(choice.def);
+      const distinct = choice.def.targetFilter &&
+        choice.def.targetFilter.distinctUnitNames;
+      const accNames = acc.map(function (u) { return cardOf(state, u).unit; });
+      const remaining = (choice.candidateUids || []).filter(function (uid) {
+        if (acc.indexOf(uid) >= 0) return false;
+        if (distinct && accNames.includes(cardOf(state, uid).unit)) return false;
+        return true;
+      });
+      if (acc.length < lim.max && remaining.length) {
+        if (choice.def.cost && !choice.costPaid) {
+          const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
+          if (costErr) return err(costErr);
+        }
+        requeueAccumulatedChoice(state, choice, {
+          candidateUids: remaining,
+          accumulatedUids: acc, costPaid: true,
+          optional: lim.exact == null,
+          label: (choice.baseLabel || choice.label) + '（已選' + acc.length +
+            (lim.exact ? '/' + lim.exact : '') + '）',
+          baseLabel: choice.baseLabel || choice.label,
+        });
+      } else {
+        const ctx = Object.assign({}, choice.ctx,
+          { chosenUid: acc[0] || null, chosenUids: acc,
+            chosenRow: action.targetRow });
+        if (choice.def.cost && !choice.costPaid) {
+          const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
+          if (costErr) return err(costErr);
+        }
+        applyEffect(state, choice.srcUnit, choice.def, ctx);
+        applyThenSteps();
       }
-      applyEffect(state, choice.srcUnit, choice.def, ctx);
     }
   } else if (choice.kind === 'flipOrb' || choice.kind === 'lookAtOrb' ||
              choice.kind === 'destroyOrb') {
@@ -3250,6 +4141,73 @@ function resolveChoice(state, action) {
     });
     log(state, p, '「' + cardName(state, action.uid) +
       '」加入手牌，其餘公開卡送退避區。', codeOf(state, action.uid));
+  } else if (choice.kind === 'lookTopRetreatRest') {
+    if (!choice.candidateUids.includes(action.uid))
+      return err('選擇的卡不在合法候選中');
+    state.players[p].retreat.push(action.uid);
+    choice.revealed.filter(function (u) { return u !== action.uid; })
+      .reverse().forEach(function (u) { state.players[p].deck.unshift(u); });
+    log(state, p, choice.label + '：「' + cardName(state, action.uid) + '」送退避區。',
+      codeOf(state, action.uid));
+  } else if (choice.kind === 'supportDisposition') {
+    const uid2 = choice.candidateUids[0];
+    if (choice.disposition === 'supportToBond')
+      state.players[p].bonds.push({ uid: uid2, faceUp: true });
+    else if (choice.disposition === 'supportToHand') state.players[p].hand.push(uid2);
+    else state.players[p].deck.unshift(uid2);
+    log(state, p, choice.label + '：已改放。', codeOf(state, uid2));
+  } else if (choice.kind === 'revealOpponentHand') {
+    if (!choice.candidateUids || !choice.candidateUids.includes(action.uid))
+      return err('選擇的卡不在合法候選中');
+    log(state, p, choice.label + '：公開「' + cardName(state, action.uid) + '」。',
+      codeOf(state, action.uid));
+  } else if (choice.kind === 'manualDeckSearch') {
+    if (!choice.candidateUids || !choice.candidateUids.includes(action.uid))
+      return err('選擇的卡不在牌組候選中');
+    const di = pl.deck.indexOf(action.uid);
+    if (di < 0) return err('選擇的卡已不在牌組');
+    pl.deck.splice(di, 1);
+    const dest = choice.destination || 'hand';
+    const picked = (choice.picked || 0) + 1;
+    if (dest === 'bond' || dest === 'bondFaceDown') {
+      const faceUp = dest === 'bond';
+      pl.bonds.push({ uid: action.uid, faceUp });
+      log(state, p, '（手動處理）搜尋牌組：已選' + picked + '張' +
+        (faceUp ? '「' + cardName(state, action.uid) + '」放絆區（表側）。' : '放絆區（裏側，不露卡名）。'),
+        choice.sourceCode || null);
+    } else if (dest === 'retreat' || dest === 'infinite') {
+      pl[dest].push(action.uid);
+      log(state, p, '（手動處理）搜尋牌組：已選' + picked + '張「' +
+        cardName(state, action.uid) + '」至' + MANUAL_SEARCH_DEST_ZH[dest] + '。',
+        choice.sourceCode || null);
+    } else if (dest === 'deployVanguard' || dest === 'deployRearguard') {
+      const row = dest === 'deployRearguard' ? 'rearguard' : 'vanguard';
+      const unit = newUnit(state, p, action.uid, row, false);
+      log(state, p, '（手動處理）搜尋牌組：已選' + picked + '張「' +
+        cardName(state, action.uid) + '」登場（' + (row === 'vanguard' ? '前衛' : '後衛') + '）。',
+        choice.sourceCode || null);
+      triggerEffects(state, unit, 'onDeploy', {});
+      triggerAllyDeploy(state, unit);
+      checkSameName(state, p);
+    } else { // hand：隱藏資訊，log 只寫張數
+      pl.hand.push(action.uid);
+      log(state, p, '（手動處理）搜尋牌組：已選' + picked + '張加入手牌（不露卡名）。',
+        choice.sourceCode || null);
+    }
+    const remaining = (choice.remaining || 1) - 1;
+    if (remaining > 0 && pl.deck.length) {
+      queueChoice(state, {
+        player: p, kind: 'manualDeckSearch', optional: true,
+        sourceCode: choice.sourceCode, remaining, picked, destination: dest,
+        label: '（手動處理）搜尋牌組中（已選' + picked + '張，還可選' + remaining + '張至' +
+          (MANUAL_SEARCH_DEST_ZH[dest] || '手牌') + '）',
+        candidateUids: pl.deck.slice(),
+      });
+      const q = state.pendingChoices.pop();
+      state.pendingChoices.splice(1, 0, q);
+    } else {
+      finishManualSearch(state, Object.assign({}, choice, { picked }));
+    }
   } else if (choice.kind === 'discardHandMulti') {
     if (!choice.candidateUids || !choice.candidateUids.includes(action.uid))
       return err('選擇的卡不在合法候選中');
@@ -3280,10 +4238,6 @@ function resolveChoice(state, action) {
     const costErr = validateAndPayCost(state, choice.srcUnit, choice.def.cost, action);
     if (costErr) return err(costErr);
     log(state, p, '發動[' + (choice.def.name_zh || choice.def.name_en || '效果') + ']。', choice.sourceCode || null);
-    if (choice.def.cost && choice.def.cost.destroySelf) destroyUnit(state, choice.srcUnit, null, false);
-    if (choice.def.cost && choice.def.cost.retreatSelf) {
-      destroyUnit(state, choice.srcUnit, null, true); checkMcDefeat(state);
-    }
     applyEffect(state, choice.srcUnit, choice.def, choice.ctx || {});
   } else {
     return err('未知的待選類型 ' + choice.kind);
@@ -3299,42 +4253,50 @@ function resolveChoice(state, action) {
   return ok();
 }
 
-/* ---------- manual operations (for unautomated effects) ---------- */
+/* ---------- manual operations (for unautomated effects) ----------
+   log 統一附 sourceCode（action.sourceCode＝效果來源卡，UI 以選取單位帶入）；
+   無來源時才以公開的目標卡為 source。隱藏資訊（手牌/牌組/裏側寶玉/裏側絆）
+   不寫卡名、不以該卡為 log source，避免對手從 log 小圖/文字洩漏。
+   手動修正（manualPower/manualSupport/manualRange）比照既有慣例：回合結束
+   不自動清除，效果結束由玩家按清除（UI/README 明標）。 */
 function manual(state, action) {
   const p = action.player, pl = state.players[p];
   const note = '（手動處理）';
+  const src = action.sourceCode || null;
   switch (action.kind) {
     case 'draw': drawCards(state, p, action.amount || 1); log(state, p, note + '抽' + (action.amount || 1) + '張。', action.sourceCode); checkEmptyDeckDefeat(state); return ok();
     case 'discard': {
       const i = pl.hand.indexOf(action.uid); if (i < 0) return err('手牌中沒有這張卡');
       pl.hand.splice(i, 1); pl.retreat.push(action.uid);
-      log(state, p, note + '棄掉' + cardName(state, action.uid) + '。', codeOf(state, action.uid)); return ok();
+      log(state, p, note + '棄掉' + cardName(state, action.uid) + '。', src || codeOf(state, action.uid)); return ok();
     }
     case 'adjustPower': {
       const u = state.units[action.unitId]; if (!u) return err('單位不存在');
       u.manualPower = (u.manualPower || 0) + (action.amount || 0);
-      log(state, p, note + unitName(state, u) + ' 戰鬥力調整' + (action.amount >= 0 ? '+' : '') + action.amount + '（手動修正累計' + u.manualPower + '）。', codeOf(state, topUid(u)));
+      log(state, p, note + unitName(state, u) + ' 戰鬥力調整' + (action.amount >= 0 ? '+' : '') + action.amount + '（手動修正累計' + u.manualPower + '，回合結束不自動清除）。', src || codeOf(state, topUid(u)));
       return ok();
     }
     case 'moveUnit': {
       const u = state.units[action.unitId]; if (!u) return err('單位不存在');
       u.row = u.row === 'vanguard' ? 'rearguard' : 'vanguard';
-      log(state, p, note + unitName(state, u) + ' 移動至' + (u.row === 'vanguard' ? '前衛' : '後衛') + '。', codeOf(state, topUid(u)));
+      log(state, p, note + unitName(state, u) + ' 移動至' + (u.row === 'vanguard' ? '前衛' : '後衛') + '。', src || codeOf(state, topUid(u)));
       checkForcedMarch(state, u.owner); return ok();
     }
     case 'tap': case 'untap': {
       const u = state.units[action.unitId]; if (!u) return err('單位不存在');
       u.tapped = action.kind === 'tap';
-      log(state, p, note + unitName(state, u) + (u.tapped ? ' 橫置。' : ' 重置。'), codeOf(state, topUid(u))); return ok();
+      log(state, p, note + unitName(state, u) + (u.tapped ? ' 橫置。' : ' 重置。'), src || codeOf(state, topUid(u))); return ok();
     }
     case 'flipBond': {
       const b = pl.bonds[action.index]; if (!b) return err('絆不存在');
       b.faceUp = !b.faceUp;
-      log(state, p, note + '絆翻為' + (b.faceUp ? '表側' : '裏側') + '。', codeOf(state, b.uid)); return ok();
+      // 翻裏側後不以該卡為 log source（小圖會洩漏裏側絆）
+      log(state, p, note + '絆翻為' + (b.faceUp ? '表側' : '裏側') + '。',
+        src || (b.faceUp ? codeOf(state, b.uid) : null)); return ok();
     }
     case 'retreatUnit': {
       const u = state.units[action.unitId]; if (!u) return err('單位不存在');
-      destroyUnit(state, u, null, true); log(state, p, note + '單位退避。', action.sourceCode);
+      destroyUnit(state, u, null, true); log(state, p, note + '單位退避。', src || codeOf(state, topUid(u)));
       checkMcDefeat(state); checkEmptyDeckDefeat(state); return ok();
     }
     case 'breakOrb': {
@@ -3352,18 +4314,19 @@ function manual(state, action) {
       const o = pl.orbs[action.index]; if (!o) return err('寶玉不存在');
       const next = !orbFaceUp(o);
       pl.orbs[action.index] = { uid: orbUid(o), faceUp: next };
-      log(state, p, note + '寶玉翻為' + (next ? '表側' : '裏側') + '。', codeOf(state, orbUid(o))); return ok();
+      log(state, p, note + '寶玉翻為' + (next ? '表側' : '裏側') + '。',
+        src || (next ? codeOf(state, orbUid(o)) : null)); return ok();
     }
     case 'recover': {
       const i = pl.retreat.indexOf(action.uid); if (i < 0) return err('退避區中沒有這張卡');
       pl.retreat.splice(i, 1); pl.hand.push(action.uid);
-      log(state, p, note + '從退避區回收' + cardName(state, action.uid) + '到手牌。', codeOf(state, action.uid)); return ok();
+      log(state, p, note + '從退避區回收' + cardName(state, action.uid) + '到手牌。', src || codeOf(state, action.uid)); return ok();
     }
     case 'deployFromRetreat': {
       const i = pl.retreat.indexOf(action.uid); if (i < 0) return err('退避區中沒有這張卡');
       pl.retreat.splice(i, 1);
       const unit = newUnit(state, p, action.uid, action.row === 'rearguard' ? 'rearguard' : 'vanguard', false);
-      log(state, p, note + '從退避區登場：' + cardName(state, action.uid) + '。', codeOf(state, action.uid));
+      log(state, p, note + '從退避區登場：' + cardName(state, action.uid) + '。', src || codeOf(state, action.uid));
       triggerEffects(state, unit, 'onDeploy', {});
       triggerAllyDeploy(state, unit);
       checkSameName(state, p);
@@ -3372,12 +4335,14 @@ function manual(state, action) {
     case 'handToBond': {
       const i = pl.hand.indexOf(action.uid); if (i < 0) return err('手牌中沒有這張卡');
       pl.hand.splice(i, 1); pl.bonds.push({ uid: action.uid, faceUp: true });
-      log(state, p, note + cardName(state, action.uid) + ' 放絆區。', codeOf(state, action.uid)); return ok();
+      log(state, p, note + cardName(state, action.uid) + ' 放絆區。', src || codeOf(state, action.uid)); return ok();
     }
     case 'bondToHand': {
       const b = pl.bonds[action.index]; if (!b) return err('絆不存在');
       pl.bonds.splice(action.index, 1); pl.hand.push(b.uid);
-      log(state, p, note + '絆「' + cardName(state, b.uid) + '」加入手牌。', codeOf(state, b.uid)); return ok();
+      // 裏側絆回手不露卡名（手牌為隱藏資訊）
+      log(state, p, note + (b.faceUp ? '絆「' + cardName(state, b.uid) + '」加入手牌。' : '裏側絆加入手牌（不露卡名）。'),
+        src || (b.faceUp ? codeOf(state, b.uid) : null)); return ok();
     }
     case 'toInfinite': {
       const i = pl.hand.indexOf(action.uid); if (i < 0) return err('手牌中沒有這張卡');
@@ -3409,7 +4374,9 @@ function manual(state, action) {
       const i = pl.hand.indexOf(action.uid); if (i < 0) return err('手牌中沒有這張卡');
       pl.hand.splice(i, 1);
       if (action.position === 'bottom') pl.deck.unshift(action.uid); else pl.deck.push(action.uid);
-      log(state, p, note + cardName(state, action.uid) + ' 放回牌組' + (action.position === 'bottom' ? '底' : '頂') + '。', action.sourceCode || codeOf(state, action.uid)); return ok();
+      // 放回牌組頂/底為隱藏資訊：不寫卡名，source 若就是該卡也不附小圖
+      log(state, p, note + '手牌1張放回牌組' + (action.position === 'bottom' ? '底' : '頂') + '（不露卡名）。',
+        (src && src !== codeOf(state, action.uid)) ? src : null); return ok();
     }
     case 'deckTopToRetreat': {
       const u = takeTop(state, p); if (!u) return err('牌組已空');
@@ -3422,6 +4389,82 @@ function manual(state, action) {
       log(state, p, note + '擊破' + unitName(state, u) + '。', action.sourceCode || codeOf(state, topUid(u)));
       destroyUnit(state, u, null, false, action.orbBreakCount || 1, true);
       checkMcDefeat(state); checkEmptyDeckDefeat(state); checkForcedMarch(state, u.owner);
+      return ok();
+    }
+    case 'searchDeck': {
+      // 看自己牌組選卡（選擇者＝牌組持有者 p）；對手只看到搜尋中/已選張數。
+      if (!pl.deck.length) return err('牌組已空，無法搜尋');
+      const dest = MANUAL_SEARCH_DEST_ZH[action.destination] ? action.destination : 'hand';
+      const amount = Math.max(1, Math.min(action.amount || 1, pl.deck.length));
+      log(state, p, note + '搜尋牌組中（選' + amount + '張至' +
+        MANUAL_SEARCH_DEST_ZH[dest] + '，選後洗牌）。', src);
+      queueChoice(state, {
+        player: p, kind: 'manualDeckSearch', optional: true, sourceCode: src,
+        remaining: amount, picked: 0, destination: dest,
+        label: note + '搜尋牌組中（已選0張，還可選' + amount + '張至' +
+          MANUAL_SEARCH_DEST_ZH[dest] + '）',
+        candidateUids: pl.deck.slice(),
+      });
+      return ok();
+    }
+    case 'shuffleDeck': {
+      // 獨立洗牌；state._rng 決定性洗牌，P2P 雙方結果一致。
+      shuffle(pl.deck, state._rng);
+      log(state, p, note + '牌組洗牌（' + pl.deck.length + '張）。', src);
+      return ok();
+    }
+    case 'adjustSupport': {
+      const u = state.units[action.unitId]; if (!u) return err('單位不存在');
+      const amt = action.amount || 0;
+      u.manualSupport = (u.manualSupport || 0) + amt;
+      // 戰鬥中調整：該單位支援已成功時即時反映到本次支援加成。
+      const c = state.pendingCombat;
+      if (c && amt) {
+        if (c.attackerId === u.id && c.atkSupportOk) c.atkSupportBonus += amt;
+        if (c.defenderId === u.id && c.defSupportOk) c.defSupportBonus += amt;
+      }
+      log(state, p, note + unitName(state, u) + ' 支援力調整' + (amt >= 0 ? '+' : '') + amt +
+        '（手動修正累計' + u.manualSupport + '，回合結束不自動清除）。',
+        src || codeOf(state, topUid(u)));
+      return ok();
+    }
+    case 'setRange': {
+      const u = state.units[action.unitId]; if (!u) return err('單位不存在');
+      const valid = ['1', '1-2', '2', '1-3', '2-3', '3', '-'];
+      if (action.range != null && !valid.includes(action.range))
+        return err('射程須為 1 / 1-2 / 2 / 1-3 / 2-3 / 3 / -，或 null 清除修正');
+      u.manualRange = action.range || null;
+      log(state, p, note + unitName(state, u) + ' 射程' +
+        (u.manualRange ? '調整為' + u.manualRange + '（手動修正，回合結束不自動清除）'
+                       : '手動修正已清除（回到' + effectiveRange(state, u) + '）') + '。',
+        src || codeOf(state, topUid(u)));
+      return ok();
+    }
+    case 'opponentDiscard': {
+      // 對手棄牌（隱藏資訊）：發動者不指定對手手牌內容。
+      // mode 'random'：以 state._rng 隨機棄（P2P 雙方一致，棄後進退避區公開）；
+      // mode 'selfChoose'：排 pendingChoice 由對手自選（走 discardHandMulti 同步，
+      // 發動者只看到等待選擇，候選只呈現給對手本人）。
+      const opp = 1 - p, opl = state.players[opp];
+      const n = Math.min(action.amount || 1, opl.hand.length);
+      if (n <= 0) return err('對手手牌為空，無法棄牌');
+      if (action.mode === 'selfChoose') {
+        queueChoice(state, {
+          player: opp, kind: 'discardHandMulti', optional: false, sourceCode: src,
+          remaining: n,
+          label: note + '對手選' + n + '張手牌送退避區',
+          candidateUids: opl.hand.slice(),
+        });
+        return ok();
+      }
+      const discarded = [];
+      for (let i = 0; i < n; i++) {
+        const idx = Math.floor(state._rng() * opl.hand.length);
+        discarded.push(opl.hand.splice(idx, 1)[0]);
+      }
+      discarded.forEach(function (uid) { opl.retreat.push(uid); });
+      log(state, p, note + '對手隨機棄' + n + '張：' +
+        discarded.map(function (uid) { return cardName(state, uid); }).join('、') + '。', src);
       return ok();
     }
     default: return err('未知手動操作 ' + action.kind);
@@ -3440,7 +4483,7 @@ function legalAttackTargets(state, attackerId) {
   if (state.turn === 1 && atk.owner === state.firstPlayer) return []; // 先攻第一回合禁攻
   return unitsOf(state, 1 - atk.owner).filter(function (d) {
     return (rangeIncludes(effectiveRange(state, atk), attackDistance(atk, d)) ||
-      (canAttackBackLineAura(state, atk, d) && d.row === 'rearguard')) &&
+      (canAttackBackLineAura(state, atk, d))) &&
       !cannotBeAttacked(state, d, atk) &&
       (d.isMC || !cannotAttackNonMC(state, atk));
   }).map(function (d) { return d.id; });
@@ -3461,7 +4504,7 @@ const api = {
   legalTargetUnits, legalTargetCards, deployCostOf, effectiveRange, affinitiesOf,
   canPayCost, costTapAllyCandidates, checkSameName, conditionOk,
   cardMatchesFilter, unitMatchesFilter,
-  orbUid, orbFaceUp, faceUpOrbCount, unitSymbols, unitNamesOf,
+  orbUid, orbFaceUp, faceUpOrbCount, unitSymbols, unitNamesOf, supportValueOf,
   cardSymbolsOf, cardAffinitiesOf, cardUnitNames, canAttackBackLineAura,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

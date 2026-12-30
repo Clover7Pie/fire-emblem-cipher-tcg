@@ -290,8 +290,63 @@ function serializeDeck(deck) {
   return { id: norm.id, name: norm.name, mc: norm.mc, cards: norm.cards };
 }
 
+/* ---------- 卡圖（使用者 Drive 公開資料夾 SAMPLE 圖 308x431） ----------
+   data/images.json：印刷版本卡號 -> Drive fileId（3,177 筆）。
+   直連 https://drive.google.com/thumbnail?id={fileId}&sz=w200（小圖）/ w800（懸停大圖）。
+   純函式供 ui.js 與 tests 共用；載入失敗 fallback 由 cardImagePlan 判定。 */
+var IMAGE_SIZES = { w200: 'w200', w800: 'w800', 200: 'w200', 800: 'w800' };
+
+/* 卡的印刷版本清單（異圖）；無 printings 時退回代表卡號。 */
+function printingOptions(card) {
+  if (card && Array.isArray(card.printings) && card.printings.length)
+    return card.printings.map(str).filter(Boolean);
+  return card && card.code ? [str(card.code)] : [];
+}
+/* 選定印刷版本：preferred 須在清單內，否則代表印刷版（card.code，須在清單內），
+   再否則清單第一個。組牌/對戰預設代表印刷版；切換只影響顯示。 */
+function resolvePrinting(card, preferred) {
+  var opts = printingOptions(card);
+  if (!opts.length) return null;
+  if (preferred && opts.indexOf(str(preferred)) >= 0) return str(preferred);
+  if (card && card.code && opts.indexOf(str(card.code)) >= 0) return str(card.code);
+  return opts[0];
+}
+/* 異圖切換：回傳下一個印刷版本（循環）；單一印刷版回傳自身。 */
+function nextPrinting(card, current) {
+  var opts = printingOptions(card);
+  if (!opts.length) return null;
+  var i = opts.indexOf(str(current));
+  return opts[(i + 1) % opts.length];
+}
+/* images 對照表 -> 圖片 URL；無對照或 fileId 不合法回傳 null（走文字佔位卡）。
+   size 只接受 w200/w800（或 200/800），其餘預設 w200。 */
+function cardImageUrl(images, card, opts) {
+  opts = opts || {};
+  if (!images || typeof images !== 'object' || !card) return null;
+  var printing = resolvePrinting(card, opts.printing);
+  var id = printing ? images[printing] : null;
+  if (!id || !/^[A-Za-z0-9_-]+$/.test(str(id))) return null;
+  var size = IMAGE_SIZES[opts.size] || 'w200';
+  return 'https://drive.google.com/thumbnail?id=' + id + '&sz=' + size;
+}
+/* 呈現計畫：{mode:'image', url, printing} 或 {mode:'placeholder', reason, printing}。
+   opts.failed：已載入失敗的 URL 集合（Set 或陣列），命中即 fallback 文字佔位卡。 */
+function cardImagePlan(images, card, opts) {
+  opts = opts || {};
+  var printing = resolvePrinting(card, opts.printing);
+  var url = cardImageUrl(images, card, opts);
+  if (!url) return { mode: 'placeholder', reason: 'no-image', printing: printing, url: null };
+  var failed = opts.failed;
+  var isFailed = failed && (typeof failed.has === 'function'
+    ? failed.has(url) : Array.isArray(failed) && failed.indexOf(url) >= 0);
+  if (isFailed) return { mode: 'placeholder', reason: 'load-failed', printing: printing, url: url };
+  return { mode: 'image', reason: null, printing: printing, url: url };
+}
+
 var api = {
   MIN_DECK_SIZE: MIN_DECK_SIZE, MAX_SAME_NAME: MAX_SAME_NAME,
+  printingOptions: printingOptions, resolvePrinting: resolvePrinting,
+  nextPrinting: nextPrinting, cardImageUrl: cardImageUrl, cardImagePlan: cardImagePlan,
   sameNameKey: sameNameKey, deckLimitOf: deckLimitOf, displayName: displayName, seriesOf: seriesOf,
   normalizeDeck: normalizeDeck, totalCount: totalCount, countOf: countOf,
   mcCandidates: mcCandidates, validateDeck: validateDeck,

@@ -42,24 +42,29 @@ select,input{background:var(--panel2);color:var(--text);border:1px solid var(--b
 #handArea{background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.6rem}
 #handArea h3{margin:.1rem 0 .5rem;font-size:.95rem}
 .handCards{display:flex;gap:.45rem;flex-wrap:wrap}
-.card{width:92px;min-height:118px;border-radius:.5rem;border:2px solid var(--border);background:linear-gradient(180deg,#333b4d,#252b38);padding:.35rem;cursor:pointer;position:relative;font-size:.74rem;line-height:1.25;user-select:none}
+.card{width:92px;height:129px;border-radius:.5rem;border:2px solid var(--border);background:linear-gradient(180deg,#333b4d,#252b38);padding:.35rem;cursor:pointer;position:relative;font-size:.74rem;line-height:1.25;user-select:none;overflow:hidden;flex:none}
 .card:hover{border-color:var(--accent)}
 .card.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
 .card.targetable{border-color:var(--danger);box-shadow:0 0 0 2px rgba(229,83,75,.6)}
 .card.tapped{transform:rotate(6deg);opacity:.75}
-.card img{width:100%;height:100%;object-fit:cover;border-radius:.35rem;display:block}
+.card img.cardImg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:.35rem;display:block;z-index:1}
+.card .powerChip{position:absolute;left:.2rem;bottom:.2rem;z-index:2;background:rgba(10,14,22,.82);color:#fff;font-weight:800;border-radius:1rem;padding:.05rem .45rem;font-size:.68rem;pointer-events:none}
+.card .powerChip.modified{color:var(--accent)}
 .card .cname{font-weight:800;font-size:.8rem;min-height:2em}
 .card .ccode{color:var(--muted);font-size:.68rem}
 .card .cstats{margin-top:.25rem;background:rgba(0,0,0,.35);border-radius:.3rem;padding:.2rem}
-.card .badge{position:absolute;top:-.45rem;right:-.3rem;background:var(--accent);color:#1c1408;font-weight:800;border-radius:1rem;padding:.05rem .45rem;font-size:.68rem}
-.card .stackBadge{position:absolute;bottom:-.45rem;right:-.3rem;background:var(--accent2);color:#08131f;font-weight:800;border-radius:1rem;padding:.05rem .45rem;font-size:.68rem}
+.card .badge{position:absolute;top:.2rem;right:.2rem;z-index:2;background:var(--accent);color:#1c1408;font-weight:800;border-radius:1rem;padding:.05rem .45rem;font-size:.68rem}
+.card .stackBadge{position:absolute;bottom:.2rem;right:.2rem;z-index:2;background:var(--accent2);color:#08131f;font-weight:800;border-radius:1rem;padding:.05rem .45rem;font-size:.68rem}
 .card.back{background:repeating-linear-gradient(45deg,#2b3550,#2b3550 8px,#232b40 8px,#232b40 16px);display:flex;align-items:center;justify-content:center;color:var(--muted);font-weight:700}
-.card.mini{width:44px;min-height:58px;font-size:.58rem;padding:.2rem;cursor:default}
+.card.mini{width:44px;height:62px;font-size:.58rem;padding:.2rem;cursor:default}
+.card.mini .powerChip{display:none}
+.printingBar{display:flex;gap:.35rem;flex-wrap:wrap;align-items:center;justify-content:center;margin:.35rem 0}
+.printingBar button{font-size:.8rem;padding:.25rem .55rem}
 .card.mini .cname{font-size:.6rem;min-height:0}
 .colorBand{height:.45rem;border-radius:.25rem;margin-bottom:.3rem}
 #side{display:flex;flex-direction:column;gap:.7rem;position:sticky;top:.6rem}
 #cardDetail,#manualPanel,#logWrap{background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.7rem}
-#cardDetail .bigCard{width:150px;min-height:200px;margin:0 auto .5rem}
+#cardDetail .bigCard{width:150px;height:210px;margin:0 auto .5rem}
 #cardDetail h4{margin:.3rem 0}
 .skill{border-top:1px solid var(--border);padding:.4rem 0;font-size:.88rem}
 .skill .en{color:var(--muted)}
@@ -74,7 +79,7 @@ select,input{background:var(--panel2);color:var(--text);border:1px solid var(--b
   #game{grid-template-columns:1fr}
   #side{position:static}
   .zones{grid-template-columns:1fr}
-  .card{width:78px;min-height:104px}
+  .card{width:78px;height:109px}
 }
 
 /* ---- 自由組牌器 ---- */
@@ -104,7 +109,7 @@ textarea{background:var(--panel2);color:var(--text);border:1px solid var(--borde
 #bLegality .okLine{color:var(--ok)}#bLegality .badLine{color:var(--danger)}
 #bLegality .legal{font-weight:800;color:var(--ok)}#bLegality .illegal{font-weight:800;color:var(--danger)}
 #builderDetail{background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:.7rem;padding:.7rem;position:sticky;top:.6rem}
-#builderDetail .bigCard{width:150px;min-height:200px;margin:0 auto .5rem}
+#builderDetail .bigCard{width:150px;height:210px;margin:0 auto .5rem}
 #builderDetail h4{margin:.3rem 0}
 .savedRow{display:flex;gap:.4rem;align-items:center;justify-content:space-between;border:1px solid var(--border);border-radius:.5rem;padding:.35rem .5rem;margin-bottom:.3rem}
 .savedRow .sname{font-weight:700}.savedRow .smeta{color:var(--muted);font-size:.8rem}

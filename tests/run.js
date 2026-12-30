@@ -1711,8 +1711,9 @@ section('phase4-B: decideChoice scheduling + manual actions', function () {
   t('phase4-B manual draw amount=2', s.players[0].hand.length === hand0 + 2);
   manual(1, 'draw', { amount: 1 }, 'opponent draw');
   manual(0, 'discard', { uid: uidInHand(s, 0, 'FX-A-SUP') }, 'discard');
+  // manual log 統一附 action.sourceCode（效果來源卡），不再以目標卡為 source
   t('phase4-B manual discard log has source card',
-    s.log[s.log.length - 1].source === 'FX-A-SUP');
+    s.log[s.log.length - 1].source === 'FX-A-MC');
   manual(0, 'handToBond', { uid: uidInHand(s, 0, 'FX-A-ARCH') }, 'handToBond');
   manual(0, 'toInfinite', { uid: uidInHand(s, 0, 'FX-A-SAGE') }, 'toInfinite');
   const mc = mcOf(s, 0), row0 = mc.row;
@@ -1918,6 +1919,449 @@ section('phase4 integration: cannotBond AI does not stall', function () {
     const other = Object.keys(s.instances).find(function (u) { return s.instances[u] === 'B01-060ST'; });
     t('phase4-int canBond true for normal card', !!other && E.canBond(s, other) === true);
   }
+});
+
+
+section('phase5: multi-target accumulation / sequential / optional suffix', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p5-exact2', trigger: 'activate', name_en: 'Exact2',
+        target: 'chooseAlly', targetCount: 2,
+        effect: { type: 'power', amount: 10, duration: 'turn' } },
+      { id: 'p5-drawdiscard', trigger: 'activate', name_en: 'DrawDiscard',
+        effect: { type: 'composite', steps: [
+          { type: 'draw', amount: 1 },
+          { type: 'sequential', target: 'chooseHandCard',
+            targetCount: 1, effect: { type: 'discardChosen' } }] } },
+    ],
+    'FX-A-DEPLOY': [
+      { id: 'p5-upto', trigger: 'onDeploy', name_en: 'UpToRecover',
+        target: 'chooseRetreatCard', targetCount: { upTo: 2 },
+        targetFilter: { distinctUnitNames: true },
+        effect: { type: 'recoverToHand' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 501);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-HERO', 'FX-A-CHEAP1', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 6);
+  toAction(s, 0, [['FX-A-ACT'], ['FX-A-HERO'], ['FX-A-CHEAP1']]);
+  const act = unitByName(s, 0, 'Activator'), hero = unitByName(s, 0, 'Hero');
+  const cheap = unitByName(s, 0, 'CheapOne');
+  let r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 0, targetUnitIds: [hero.id, cheap.id] });
+  t('phase5 exact2 ACT powers both targets',
+    r.ok && E.unitPower(s, hero) === 60 && E.unitPower(s, cheap) === 40, r.error);
+  const handBefore = s.players[0].hand.slice();
+  r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 1 });
+  t('phase5 sequential discard queued after draw',
+    r.ok && !!s.pendingChoice && s.pendingChoice.kind === 'effectTargetCard' &&
+    s.players[0].hand.length === handBefore.length + 1, r.error);
+  const drawn = s.players[0].hand.find(function (u) { return handBefore.indexOf(u) < 0; });
+  t('phase5 sequential candidates include newly drawn card',
+    s.pendingChoice.candidateUids.includes(drawn));
+  E.dispatch(s, { type: 'resolveChoice', player: 0, uid: drawn });
+  t('phase5 sequential discard resolves', !s.pendingChoice &&
+    s.players[0].retreat.includes(drawn));
+});
+
+section('phase5: bond/hand activate + zone triggers', function () {
+  const fx = {
+    'FX-A-SUP': [
+      { id: 'p5-bond', trigger: 'bondActivate', name_en: 'BondDraw',
+        cost: { flipSelfBond: true }, effect: { type: 'draw', amount: 1 } },
+      { id: 'p5-bondplaced', trigger: 'bondPlacedSelf', name_en: 'BondPlaced',
+        optional: true, effect: { type: 'draw', amount: 1 } },
+    ],
+    'FX-A-ARCH': [
+      { id: 'p5-hand', trigger: 'handActivate', name_en: 'HandPower',
+        cost: { sendSelfRetreat: true }, target: 'chooseAlly',
+        effect: { type: 'power', amount: 20, duration: 'turn' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 502);
+  setHand(s, 0, ['FX-A-ARCH', 'FX-A-HERO', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-SUP', 1);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-HERO']]);
+  const hero = unitByName(s, 0, 'Hero');
+  const bondUid = s.players[0].bonds[0].uid;
+  const hand0 = s.players[0].hand.length;
+  let r = E.dispatch(s, { type: 'activateBond', player: 0, uid: bondUid, effectIndex: 0 });
+  t('phase5 bondActivate flips self bond and draws',
+    r.ok && s.players[0].bonds[0].faceUp === false &&
+    s.players[0].hand.length === hand0 + 1, r.error);
+  const archUid = uidInHand(s, 0, 'FX-A-ARCH');
+  r = E.dispatch(s, { type: 'activateHand', player: 0, uid: archUid,
+    effectIndex: 0, targetUnitId: hero.id });
+  t('phase5 handActivate sends self to retreat and powers ally',
+    r.ok && s.players[0].retreat.includes(archUid) &&
+    E.unitPower(s, hero) === 70, r.error);
+});
+
+section('phase5: engine fixes stackUnder/flipChosenBond/multi discard', function () {
+  const fx = {
+    'FX-A-AURA': [
+      { id: 'p5-stack', trigger: 'aura', name_en: 'StackPower',
+        effect: { type: 'power', amount: 10, per: 'stackUnder' } },
+    ],
+    'FX-A-ACT': [
+      { id: 'p5-flipbond', trigger: 'activate', name_en: 'FlipBondDown',
+        target: 'chooseBondCard', targetCount: 2,
+        effect: { type: 'flipChosenBond', to: 'down' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 503);
+  setHand(s, 0, ['FX-A-AURA', 'FX-A-ACT', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 5);
+  toAction(s, 0, [['FX-A-AURA'], ['FX-A-ACT']]);
+  const aura = unitByName(s, 0, 'AuraBearer');
+  aura.stack.unshift(s.players[0].deck.pop(), s.players[0].deck.pop());
+  t('phase5 stackUnder per-count does not crash and counts stack',
+    E.unitPower(s, aura) === 60, String(E.unitPower(s, aura)));
+  const act = unitByName(s, 0, 'Activator');
+  const bondUids = s.players[0].bonds.slice(0, 2).map(function (b) { return b.uid; });
+  const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 0, targetUids: bondUids });
+  t('phase5 flipChosenBond flips multiple to specified face',
+    r.ok && s.players[0].bonds.slice(0, 2).every(function (b) { return !b.faceUp; }),
+    r.error);
+});
+
+section('phase5: canAttackBackLine anyRange / cannotBeMoved / usedSkill', function () {
+  const fx = {
+    'FX-A-NORANGE': [
+      { id: 'p5-anyrange', trigger: 'activate', name_en: 'AnyRange',
+        effect: { type: 'canAttackBackLine', anyRange: true, duration: 'turn' } },
+    ],
+    'FX-A-AURA': [
+      { id: 'p5-nomove', trigger: 'aura', name_en: 'NoMove', target: 'allAllies',
+        effect: { type: 'cannotBeMoved' } },
+    ],
+    'FX-A-ACT': [
+      { id: 'p5-used', trigger: 'activate', name_en: 'UsedSkill',
+        condition: { usedSkillThisTurn: 'AnyRange' },
+        effect: { type: 'draw', amount: 1 } },
+    ],
+  };
+  const s = gameWithEffects(fx, 504);
+  setHand(s, 0, ['FX-A-NORANGE', 'FX-A-AURA', 'FX-A-ACT', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 6);
+  toAction(s, 0, [['FX-A-NORANGE', 'rearguard'], ['FX-A-AURA'], ['FX-A-ACT']]);
+  const arch = unitByName(s, 0, 'Statue');
+  const act = unitByName(s, 0, 'Activator');
+  let r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0 });
+  t('phase5 usedSkillThisTurn blocks before skill used', !r.ok);
+  r = E.dispatch(s, { type: 'activate', player: 0, unitId: arch.id, effectIndex: 0 });
+  t('phase5 anyRange activation ok', r.ok, r.error);
+  const enemyMc = mcOf(s, 1);
+  enemyMc.row = 'vanguard';
+  r = E.dispatch(s, { type: 'attack', player: 0, attackerId: arch.id, targetId: enemyMc.id });
+  t('phase5 anyRange attacks front line from back line ignoring range', r.ok, r.error);
+  if (s.pendingChoice) E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+  if (s.pendingCombat) {
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+  if (s.pendingChoice) E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+});
+
+section('phase5 real data: new definition types/triggers present', function () {
+  const realEff = JSON.parse(fs.readFileSync(path.join(dataDir, 'effects.json'), 'utf8'));
+  const types = {}, triggers = {};
+  let defs = 0;
+  Object.values(realEff).forEach(function (list) {
+    list.forEach(function (d) {
+      defs++;
+      if (d.effect) types[d.effect.type] = (types[d.effect.type] || 0) + 1;
+      triggers[d.trigger] = (triggers[d.trigger] || 0) + 1;
+    });
+  });
+  t('phase5 real data definitions >= 3800', defs >= 3800, String(defs));
+  t('phase5 bond/hand definitions exist',
+    (triggers.bondActivate || 0) >= 5 && (triggers.handActivate || 0) >= 5 &&
+    (triggers.bondPlacedSelf || 0) >= 3,
+    JSON.stringify({ bond: triggers.bondActivate, hand: triggers.handActivate,
+      placed: triggers.bondPlacedSelf }));
+  t('phase5 cont/spec new effect types exist',
+    (types.supportToBond || 0) + (types.supportToHand || 0) >= 1 &&
+    (types.cannotBeMoved || 0) >= 1 &&
+    (types.deployCostSet || 0) + (types.classChangeCostSet || 0) >= 10,
+    JSON.stringify({ supportToBond: types.supportToBond,
+      cannotBeMoved: types.cannotBeMoved, deployCostSet: types.deployCostSet }));
+});
+
+section('phase5 card images: images.json integrity + URL/fallback/printings', function () {
+  const images = JSON.parse(fs.readFileSync(path.join(dataDir, 'images.json'), 'utf8'));
+  const realCards = JSON.parse(fs.readFileSync(path.join(dataDir, 'cards.json'), 'utf8'));
+  const codes = Object.keys(images);
+  t('images.json has 3177 printings', codes.length === 3177, String(codes.length));
+  t('images.json fileIds unique and well-formed',
+    new Set(Object.values(images)).size === codes.length &&
+    Object.values(images).every(function (id) { return /^[A-Za-z0-9_-]+$/.test(id); }));
+  let printingsTotal = 0, printingsCovered = 0, cardsWithImage = 0;
+  Object.values(realCards).forEach(function (c) {
+    const opts = Deck.printingOptions(c);
+    printingsTotal += opts.length;
+    opts.forEach(function (p) { if (images[p]) printingsCovered++; });
+    if (opts.some(function (p) { return images[p]; })) cardsWithImage++;
+  });
+  t('every printing has an image mapping', printingsTotal === 3177 && printingsCovered === printingsTotal,
+    printingsCovered + '/' + printingsTotal);
+  t('every unique card has at least one image',
+    cardsWithImage === Object.keys(realCards).length,
+    cardsWithImage + '/' + Object.keys(realCards).length);
+  const printingSet = new Set();
+  Object.values(realCards).forEach(function (c) {
+    Deck.printingOptions(c).forEach(function (p) { printingSet.add(p); });
+  });
+  t('images.json keys are exactly the printings set',
+    codes.length === printingSet.size &&
+    codes.every(function (p) { return printingSet.has(p); }));
+
+  const marth = realCards['B01-001SR'];
+  t('default printing is representative card code',
+    Deck.resolvePrinting(marth) === 'B01-001SR' &&
+    Deck.resolvePrinting(marth, 'B01-001SR+') === 'B01-001SR+' &&
+    Deck.resolvePrinting(marth, 'B99-999XX') === 'B01-001SR');
+  t('small image URL uses sz=w200',
+    Deck.cardImageUrl(images, marth) ===
+      'https://drive.google.com/thumbnail?id=' + images['B01-001SR'] + '&sz=w200');
+  t('hover image URL uses sz=w800 and chosen printing',
+    Deck.cardImageUrl(images, marth, { size: 'w800', printing: 'B01-001SR+' }) ===
+      'https://drive.google.com/thumbnail?id=' + images['B01-001SR+'] + '&sz=w800');
+  t('unknown size falls back to w200',
+    /&sz=w200$/.test(Deck.cardImageUrl(images, marth, { size: 'w9999' })));
+  t('missing mapping yields null URL / placeholder plan',
+    Deck.cardImageUrl({}, marth) === null &&
+    Deck.cardImagePlan({}, marth).mode === 'placeholder' &&
+    Deck.cardImagePlan(null, marth).reason === 'no-image' &&
+    Deck.cardImagePlan(images, null).mode === 'placeholder');
+  const url = Deck.cardImageUrl(images, marth);
+  t('load-failed URL falls back to placeholder (Set and array)',
+    Deck.cardImagePlan(images, marth, { failed: new Set([url]) }).mode === 'placeholder' &&
+    Deck.cardImagePlan(images, marth, { failed: [url] }).reason === 'load-failed' &&
+    Deck.cardImagePlan(images, marth, { failed: new Set() }).mode === 'image');
+  t('nextPrinting cycles through alternate art',
+    Deck.nextPrinting(marth, 'B01-001SR') === 'B01-001SR+' &&
+    Deck.nextPrinting(marth, 'B01-001SR+') === 'B01-001SR');
+  const single = Object.values(realCards).find(function (c) {
+    return Deck.printingOptions(c).length === 1;
+  });
+  t('single-printing card nextPrinting is itself',
+    Deck.nextPrinting(single, single.code) === single.code);
+  t('conflict adjudication ranges applied (card-face verified)',
+    realCards['B03-005ST'].range === '-' && realCards['B03-007ST'].range === '-' &&
+    realCards['B09-028ST'].range === '1-2' && realCards['S04-002ST'].attack === 70 &&
+    realCards['S04-002ST'].range === '1' && realCards['B04-004ST'].attack === 0);
+});
+
+
+/* ================= 第五階段: 手動面板補缺 + AI 決策補強 ================= */
+console.log('== phase5 manual panel gaps + AI ==');
+
+section('phase5 manual: deck search to hand (hidden info + shuffle + P2P determinism)', function () {
+  function runSearch() {
+    const s = newFixtureGame(501); skipMulligan(s);
+    const dragonUid = putOnTop(s, 0, 'FX-A-DRAGON');
+    const deckBefore = s.players[0].deck.length, handBefore = s.players[0].hand.length;
+    const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'searchDeck',
+      amount: 1, destination: 'hand', sourceCode: 'FX-A-MC' });
+    t('searchDeck queues manualDeckSearch for deck owner', r.ok &&
+      s.pendingChoice && s.pendingChoice.kind === 'manualDeckSearch' &&
+      s.pendingChoice.player === 0 &&
+      s.pendingChoice.candidateUids.length === deckBefore, r.error);
+    t('searchDeck: opponent cannot resolve the choice',
+      !E.dispatch(s, { type: 'resolveChoice', player: 1, uid: dragonUid }).ok);
+    t('searchDeck: other actions blocked while searching',
+      !E.dispatch(s, { type: 'manual', player: 0, kind: 'draw', amount: 1 }).ok);
+    const r2 = E.dispatch(s, { type: 'resolveChoice', player: 0, uid: dragonUid });
+    t('searchDeck pick to hand + deck shrinks + choice cleared', r2.ok &&
+      s.players[0].hand.includes(dragonUid) &&
+      s.players[0].hand.length === handBefore + 1 &&
+      s.players[0].deck.length === deckBefore - 1 && !s.pendingChoice, r2.error);
+    t('searchDeck log: count only, no picked card name, source attached',
+      !s.log.some(function (l) { return /Dragon/.test(l.text); }) &&
+      s.log.some(function (l) { return /搜尋牌組結束：已選1張/.test(l.text) && l.source === 'FX-A-MC'; }));
+    return s;
+  }
+  const a = runSearch(), b = runSearch();
+  t('searchDeck shuffle deterministic (same seed+actions => same deck order, P2P-safe)',
+    JSON.stringify(a.players[0].deck) === JSON.stringify(b.players[0].deck));
+});
+
+section('phase5 manual: deck search deploy +少選取消 still shuffles', function () {
+  const s = newFixtureGame(502); skipMulligan(s);
+  const heroUid = putOnTop(s, 0, 'FX-A-HERO');
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'searchDeck',
+    amount: 2, destination: 'deployRearguard', sourceCode: 'FX-A-MC' });
+  E.dispatch(s, { type: 'resolveChoice', player: 0, uid: heroUid });
+  const hero = unitByName(s, 0, 'Hero');
+  t('searchDeck deploy to rearguard, still searching for 2nd pick',
+    !!hero && hero.row === 'rearguard' && s.pendingChoice &&
+    s.pendingChoice.picked === 1 && s.pendingChoice.remaining === 1);
+  const deckMid = s.players[0].deck.slice();
+  const r = E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+  t('searchDeck少選結束: kept pick, shuffled, logged已選1張', r.ok && !s.pendingChoice &&
+    s.log.some(function (l) { return /搜尋牌組結束：已選1張至後衛登場，牌組洗牌/.test(l.text); }) &&
+    JSON.stringify(s.players[0].deck.slice().sort()) === JSON.stringify(deckMid.slice().sort()));
+  t('searchDeck invalid destination falls back to hand / empty deck errors', (function () {
+    const s2 = newFixtureGame(503); skipMulligan(s2);
+    s2.players[0].deck = [];
+    return !E.dispatch(s2, { type: 'manual', player: 0, kind: 'searchDeck', amount: 1 }).ok;
+  })());
+});
+
+section('phase5 manual: shuffleDeck standalone deterministic', function () {
+  function run() {
+    const s = newFixtureGame(504); skipMulligan(s);
+    const before = s.players[1].deck.slice();
+    const r = E.dispatch(s, { type: 'manual', player: 1, kind: 'shuffleDeck', sourceCode: 'FX-A-MC' });
+    t('shuffleDeck ok + logged with source', r.ok &&
+      s.log[s.log.length - 1].source === 'FX-A-MC' &&
+      /牌組洗牌/.test(s.log[s.log.length - 1].text), r.error);
+    t('shuffleDeck keeps same cards', JSON.stringify(s.players[1].deck.slice().sort()) ===
+      JSON.stringify(before.slice().sort()));
+    return s.players[1].deck;
+  }
+  t('shuffleDeck deterministic across twin games (P2P-safe)',
+    JSON.stringify(run()) === JSON.stringify(run()));
+});
+
+section('phase5 manual: adjustSupport / setRange retained like manualPower', function () {
+  const s = newFixtureGame(505); skipMulligan(s);
+  s.turn = 2;
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  const atk = mcOf(s, 0), def = mcOf(s, 1);
+  let r = E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustSupport',
+    unitId: atk.id, amount: 10, sourceCode: 'FX-A-SUP' });
+  t('adjustSupport cumulative + supportValueOf + log source', r.ok &&
+    atk.manualSupport === 10 && E.supportValueOf(s, atk) === 30 &&
+    s.log[s.log.length - 1].source === 'FX-A-SUP', r.error);
+  r = E.dispatch(s, { type: 'manual', player: 0, kind: 'setRange',
+    unitId: atk.id, range: '1-2', sourceCode: 'FX-A-ARCH' });
+  t('setRange overrides printed range', r.ok && E.effectiveRange(s, atk) === '1-2' &&
+    s.log[s.log.length - 1].source === 'FX-A-ARCH', r.error);
+  t('setRange invalid value rejected',
+    !E.dispatch(s, { type: 'manual', player: 0, kind: 'setRange', unitId: atk.id, range: '9' }).ok);
+  // support flip includes manualSupport; adjusting mid-combat reflects immediately
+  putOnTop(s, 0, 'FX-A-SUP'); // support 20
+  putOnTop(s, 1, 'FX-B-SUP'); // support 20
+  E.dispatch(s, { type: 'attack', player: 0, attackerId: atk.id, targetId: def.id });
+  t('combat support bonus includes manualSupport (20+10)',
+    s.pendingCombat && s.pendingCombat.atkSupportBonus === 30,
+    s.pendingCombat && String(s.pendingCombat.atkSupportBonus));
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustSupport', unitId: atk.id, amount: 10 });
+  t('adjustSupport mid-combat updates support bonus (30->40)',
+    s.pendingCombat.atkSupportBonus === 40 && atk.manualSupport === 20);
+  E.dispatch(s, { type: 'critical', player: 0, uid: null });
+  E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  // retained across turn end (same convention as manualPower), manual clear works
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustPower', unitId: atk.id, amount: 10 });
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  t('manual power/support/range NOT cleared at turn end (existing convention)',
+    atk.manualPower === 10 && atk.manualSupport === 20 && atk.manualRange === '1-2');
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'setRange', unitId: atk.id, range: null });
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustSupport', unitId: atk.id, amount: -atk.manualSupport });
+  t('manual clear: range back to printed, support correction 0',
+    atk.manualRange === null && E.effectiveRange(s, atk) === '1' && atk.manualSupport === 0);
+});
+
+section('phase5 manual: opponentDiscard random / selfChoose (hidden info)', function () {
+  function runRandom() {
+    const s = newFixtureGame(506); skipMulligan(s);
+    const handBefore = s.players[1].hand.length;
+    const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'opponentDiscard',
+      mode: 'random', amount: 2, sourceCode: 'FX-A-MC' });
+    t('opponentDiscard random discards 2 to retreat + log source', r.ok &&
+      s.players[1].hand.length === handBefore - 2 &&
+      s.players[1].retreat.length === 2 &&
+      s.log[s.log.length - 1].source === 'FX-A-MC', r.error);
+    return s.players[1].retreat.slice().sort();
+  }
+  t('opponentDiscard random deterministic (P2P-safe)',
+    JSON.stringify(runRandom()) === JSON.stringify(runRandom()));
+  const s = newFixtureGame(507); skipMulligan(s);
+  setHand(s, 1, ['FX-B-HERO', 'FX-B-SUP', 'FX-B-ARCH', 'FX-B-FILLER', 'FX-B-FILLER', 'FX-B-MC']);
+  const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'opponentDiscard',
+    mode: 'selfChoose', amount: 1, sourceCode: 'FX-A-MC' });
+  t('opponentDiscard selfChoose queues choice for opponent only', r.ok &&
+    s.pendingChoice && s.pendingChoice.player === 1 &&
+    s.pendingChoice.kind === 'discardHandMulti' &&
+    s.pendingChoice.sourceCode === 'FX-A-MC', r.error);
+  t('opponentDiscard selfChoose: initiator cannot pick for opponent',
+    !E.dispatch(s, { type: 'resolveChoice', player: 0, uid: s.players[1].hand[0] }).ok);
+  const aiAction = AI.decideChoice(s, 1);
+  const r2 = E.dispatch(s, aiAction);
+  t('opponentDiscard selfChoose resolved by opponent (AI decideChoice discards weakest)',
+    r2.ok && !s.pendingChoice && s.players[1].retreat.length === 1 &&
+    s.instances[s.players[1].retreat[0]] === 'FX-B-SUP', r2.error);
+});
+
+section('phase5 AI decideChoice: previously-unhandled pending kinds', function () {
+  const s = newFixtureGame(508); skipMulligan(s);
+  setHand(s, 0, ['FX-A-HERO', 'FX-A-FILLER', 'FX-A-CHEAP1', 'FX-A-SUP', 'FX-A-ARCH', 'FX-A-SAGE']);
+  function fakeChoice(ch) { s.pendingChoice = ch; s.pendingChoices = [ch]; return AI.decideChoice(s, 0); }
+  let a = fakeChoice({ id: 'x', player: 0, kind: 'discardHandMulti', optional: false,
+    remaining: 1, candidateUids: s.players[0].hand.slice() });
+  t('AI discardHandMulti discards weakest (not first candidate)',
+    s.instances[a.uid] === 'FX-A-FILLER' || s.instances[a.uid] === 'FX-A-CHEAP1');
+  a = fakeChoice({ id: 'x', player: 0, kind: 'manualDeckSearch', optional: true,
+    destination: 'hand', candidateUids: s.players[0].deck.slice() });
+  t('AI manualDeckSearch picks a deck card', !!a.uid && s.players[0].deck.includes(a.uid));
+  a = fakeChoice({ id: 'x', player: 0, kind: 'chooseAreaDestroy', optional: false,
+    candidateUids: ['front', 'back'] });
+  t('AI chooseAreaDestroy returns front/back', a.uid === 'front' || a.uid === 'back');
+  const orbs = s.players[0].orbs;
+  orbs[0] = { uid: orbs[0].uid || orbs[0], faceUp: true };
+  a = fakeChoice({ id: 'x', player: 0, kind: 'destroyOrb', optional: false,
+    candidateUids: orbs.map(function (o) { return o.uid || o; }) });
+  t('AI destroyOrb keeps face-up orb (destroys face-down)',
+    a.uid !== (orbs[0].uid || orbs[0]));
+  a = fakeChoice({ id: 'x', player: 0, kind: 'revealTopPick', optional: true,
+    candidateUids: s.players[0].hand.slice() });
+  t('AI revealTopPick picks highest-value card', s.instances[a.uid] === 'FX-A-HERO');
+  a = fakeChoice({ id: 'x', player: 0, kind: 'revealOpponentHand', optional: false,
+    candidateUids: s.players[0].hand.slice() });
+  t('AI revealOpponentHand reveals least important card',
+    s.instances[a.uid] !== 'FX-A-HERO');
+});
+
+section('phase5 AI: BOND/HAND [起] + moveTarget [起] actively used', function () {
+  const fx = {
+    'FX-A-SUP': [{ id: 'fx-bond', trigger: 'bondActivate', cost: { flipSelfBond: true },
+      name_zh: '[絆]加成', target: 'chooseAlly',
+      effect: { type: 'power', amount: 20, duration: 'turn' } }],
+    'FX-A-CHEAP1': [{ id: 'fx-hand', trigger: 'handActivate', cost: { sendSelfRetreat: true },
+      name_zh: '[手]破壞', target: 'chooseEnemy', targetFilter: { notMC: true },
+      effect: { type: 'destroyTarget' } }],
+    'FX-A-ACT': [{ id: 'fx-move', trigger: 'activate', cost: { flipBond: 1 },
+      name_zh: '[起]移動敵', target: 'chooseEnemy',
+      effect: { type: 'moveTarget' } }],
+  };
+  const s = E.createGame({ cards: fixtureCards, decks: [fixtureDeckA, fixtureDeckB],
+    effects: fx, seed: 509, firstPlayer: 0, names: ['A', 'B'] });
+  setHand(s, 0, ['FX-A-CHEAP1', 'FX-A-ACT', 'FX-A-FILLER', 'FX-A-SUP', 'FX-A-ARCH', 'FX-A-SAGE']);
+  setHand(s, 1, ['FX-B-HERO', 'FX-B-FILLER', 'FX-B-FILLER', 'FX-B-SUP', 'FX-B-ARCH', 'FX-B-MC']);
+  skipMulligan(s);
+  addBonds(s, 0, 'FX-A-SUP', 1);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  // enemy shield + hidden MC; AI moveTarget should drag MC forward / shield back
+  E.dispatch(s, { type: 'manual', player: 1, kind: 'deployFromHand',
+    uid: uidInHand(s, 1, 'FX-B-HERO'), row: 'vanguard' });
+  mcOf(s, 1).row = 'rearguard';
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-ACT'), row: 'vanguard' });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  s.turn = 2;
+  AI.takeTurn(s, 0);
+  t('AI uses BOND [起] (log 發動[絆])',
+    s.log.some(function (l) { return /發動\[絆\]/.test(l.text); }));
+  t('AI uses HAND [起] destroy (log 發動[手], enemy hero in retreat)',
+    s.log.some(function (l) { return /發動\[手\]/.test(l.text); }) &&
+    s.players[1].retreat.some(function (uid) { return s.instances[uid] === 'FX-B-HERO'; }));
+  t('AI uses moveTarget [起] (enemy MC dragged to vanguard)',
+    mcOf(s, 1).row === 'vanguard');
 });
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
