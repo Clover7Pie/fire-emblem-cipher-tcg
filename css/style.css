@@ -131,37 +131,58 @@ textarea{background:var(--panel2);color:var(--text);border:1px solid var(--borde
   .menuCard label{grid-template-columns:1fr;gap:.25rem}
   .menuGrid{grid-template-columns:minmax(0,1fr)}
 }
-/* 2) 場地紙：雙方對稱底圖、更淡，UI 標籤/區域框加不透明底色確保可讀 */
-.boardBgImg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.07;pointer-events:none}
+/* 2) 場地紙：雙方對稱底圖。object-fit:fill 嚴格貼合各自場地區域（cover 會依寬放大、
+   紙面文字巨大化與 UI 疊字）；opacity 再淡化到不干擾閱讀。注意舊 #boardBg ID 規則
+   opacity:.14 特異度高於 .boardBgImg，上一輪我方底圖實際沒淡化，須一併覆寫。 */
+.boardBgImg,#boardBg{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;opacity:.05;pointer-events:none;z-index:0}
 .areaInner{position:relative;z-index:1}
-.areaHead{background:rgba(23,26,33,.88);border-radius:.45rem;padding:.25rem .5rem;position:sticky;top:0;z-index:2}
-.unitRow{background:rgba(23,26,33,.55)}
-.unitRow .rowLabel{background:rgba(23,26,33,.78);border-radius:.35rem;padding:.1rem .45rem;color:var(--text)}
-.zoneBox{background:rgba(23,26,33,.72)}
+.areaHead{background:rgba(23,26,33,.88);border-radius:.45rem;padding:.2rem .5rem;position:sticky;top:0;z-index:2;margin-bottom:.35rem;font-size:.95rem}
+.unitRow{background:rgba(23,26,33,.55);position:relative}
+.unitRow .rowLabel{position:absolute;top:.25rem;right:.35rem;width:auto;z-index:2;background:rgba(23,26,33,.82);border-radius:.35rem;padding:.05rem .45rem;color:var(--text)}
+.zoneBox{background:rgba(23,26,33,.72);min-width:0;overflow:hidden}
 .zoneBox b{background:rgba(23,26,33,.85);border-radius:.3rem;padding:.05rem .35rem;width:fit-content}
-/* 3) 一屏佈局：卡片尺寸隨 vh 縮放，戰場區可內捲，手牌與右側面板固定在可視範圍 */
-:root{--cardW:clamp(54px,min(11.5vh,17vw),92px);--cardH:calc(var(--cardW)*1.402);--miniW:clamp(32px,6vh,44px)}
+.zones{grid-template-columns:minmax(0,1fr) 252px}
+.sideZones{grid-template-columns:repeat(3,minmax(0,1fr))}
+.bondRow{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.15rem}
+/* 3) 一屏佈局（第二輪）：上一輪沒生效的根因——body 只有 min-height:100dvh 沒有封頂，
+   內容比視窗高時 body 就跟著長高，#game flex:1 拿到的是內容高而非視窗高；
+   且 #game 是 grid、列高 auto，#boardWrap/#side 高度同樣由內容決定，
+   .playerArea 的 flex:1 1 0 因此從未被壓縮。修法：對戰時（桌機）body 鎖定 100dvh
+   且 overflow:hidden、grid 列高 minmax(0,1fr)，整條高度鏈才真正封頂；
+   選單/組牌器（#game hidden）維持整頁捲動。卡片改 8.6vh：
+   縱向共疊 5 張卡高（雙方各 2 列＋手牌），11.5vh 在 959px 高必然爆屏。 */
+:root{--cardW:clamp(52px,min(8.6vh,15vw),84px);--cardH:calc(var(--cardW)*1.402);--miniW:clamp(28px,3.8vh,38px)}
 body{display:flex;flex-direction:column;min-height:100dvh}
-header{flex:none;padding:.4rem 1rem}
+header{flex:none;padding:.35rem 1rem}
+header h1{font-size:1.05rem}
 #game{flex:1;min-height:0;align-items:stretch;padding:.5rem;gap:.6rem}
-#boardWrap{min-height:0;gap:.5rem}
+#boardWrap{min-height:0;gap:.45rem}
 .playerArea{flex:1 1 0;min-height:0;overflow-y:auto;padding:.45rem}
-#centerBar{flex:none;padding:.45rem .6rem}
-#handArea{flex:none;padding:.45rem .6rem}
+#centerBar{flex:none;padding:.4rem .6rem;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.35rem .8rem}
+#prompt{flex:1;min-width:12rem}
+#handArea{flex:none;padding:.4rem .6rem}
+#handArea h3{margin:0 0 .35rem}
 .handCards{max-height:calc(var(--cardH) + .4rem);overflow-y:auto}
 .card{width:var(--cardW);height:var(--cardH)}
 .card.mini{width:var(--miniW);height:calc(var(--miniW)*1.409)}
-.unitRow{min-height:calc(var(--cardH) + 1.7rem)}
-.zoneBox{min-height:0}
+.unitRow{min-height:calc(var(--cardH) + .7rem);padding:.35rem}
+.rows{gap:.4rem}
+.zoneBox{min-height:0;padding:.3rem}
 #side{position:static;min-height:0;overflow:hidden}
 #cardDetail{flex:none;max-height:52%;overflow-y:auto}
 #cardDetail .bigCard{width:auto;height:min(210px,26vh);aspect-ratio:150/210}
 #manualPanel{flex:none;max-height:32%;overflow-y:auto}
 #logWrap{flex:1;min-height:0;display:flex;flex-direction:column}
 #log{flex:1;min-height:0;max-height:none}
+@media (min-width:901px){
+  body:has(> #game:not(.hidden)){height:100dvh;overflow:hidden}
+  #game{grid-template-rows:minmax(0,1fr)}
+  #boardWrap,#side{height:100%;min-height:0}
+}
 @media (max-width:900px){
   #game{flex:none}
   .playerArea{flex:none;overflow:visible}
+  .zones{grid-template-columns:1fr}
   #side{overflow:visible}
   #manualPanel{max-height:none;overflow:visible}
   #log{max-height:340px}
