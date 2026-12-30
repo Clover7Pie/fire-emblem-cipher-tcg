@@ -1213,8 +1213,11 @@ function renderLog() {
 
 function render() {
   if (!state) return;
-  $('boardBg').style.display = boardBgOn ? '' : 'none';
-  renderPlayerArea($('oppArea'), oppPlayer(), false);
+  document.querySelectorAll('.boardBgImg').forEach(function (img) {
+    if (!img.getAttribute('src')) img.src = $('boardBg').src; // 對手區底圖複用同一張場地紙（deploy 只內嵌一份）
+    img.style.display = boardBgOn ? '' : 'none';
+  });
+  renderPlayerArea($('oppAreaInner'), oppPlayer(), false);
   renderPlayerArea($('myAreaInner'), myPlayer, true);
   renderHand();
   $('phaseInfo').textContent = '第' + state.turn + '回合・' + (PHASE_ZH[state.phase] || state.phase) +
