@@ -12,8 +12,12 @@ let state = null;
 let mode = 'ai'; // ai | aivsai | p2p
 let myPlayer = 0;
 let selectedHandUid = null, selectedUnitId = null;
-/* [起] 費用選牌模式：{unitId, effectIndex, discardNeeded, flipNeeded, discardUids:[], flipBondIndexes:[]}
-   點手牌選棄牌、點自己表側絆選翻絆，選滿後按確認發動（動作帶 discardUids/flipBondIndexes，P2P 同步）。 */
+/* [起]/觸發效果選目標+費用模式：
+   {unitId, effectIndex, def, discardNeeded, flipNeeded, tapAllyNeeded, sendBondNeeded,
+    discardUids:[], flipBondIndexes:[], costUnitIds:[], sendBondIndexes:[],
+    targetUnitId, targetUnitIds:[], targetUid, forChoice:bool}
+   點場上單位選目標/橫置費用、點手牌選棄牌、點絆選翻絆/送絆，候選卡以小圖按鈕列出
+   （懸停看大圖+完整效果文）；選滿按確認（動作帶全部指定，P2P 同步），可取消。 */
 let pendingCostSelection = null;
 function statText(v, raw) { return v == null ? (raw || 'X') : v; } // X 數值顯示 X，不顯示 -
 function colorsText(c) { return ((c.colors && c.colors.length) ? c.colors : [c.color]).filter(Boolean).join('/'); }
@@ -116,6 +120,7 @@ function mulliganExpected() {
 function isHumanTurn() {
   if (!state) return false;
   if (mode === 'aivsai') return false;
+  if (state.pendingChoice) return state.pendingChoice.player === myPlayer;
   if (state.pendingCombat) {
     const c = state.pendingCombat;
     return (c.stage === 'critical' ? c.attackerPlayer : c.defenderPlayer) === myPlayer;
@@ -175,10 +180,40 @@ function applyAction(action, opts) {
 }
 function flashPrompt(msg) { $('prompt').textContent = msg; }
 
+/* AI 待選決策（UI 排程層；ai.js 由另一線維護）：可選移動選主人公/第一候選、
+   棄牌用引擎預設策略、可選發動一律發動（費用用預設指定）、其餘選第一候選。 */
+function aiResolveChoice() {
+  const ch = state.pendingChoice;
+  if (!ch) return;
+  const p = ch.player;
+  let action = { type: 'resolveChoice', player: p };
+  if (ch.kind === 'discardHand') {
+    action.uid = E.chooseDefaultDiscard(state, p, 1, ch.candidateUids)[0];
+  } else if (ch.kind === 'moveUnit' || ch.kind === 'keepUnit' ||
+             ch.kind === 'effectTargetUnit') {
+    const mcId = (ch.candidateUnitIds || []).find(function (id) {
+      return state.units[id] && state.units[id].isMC;
+    });
+    action.unitId = mcId || (ch.candidateUnitIds || [])[0];
+  } else if (ch.kind === 'optionalEffect') {
+    action.uid = 'activate';
+  } else if (ch.candidateUids && ch.candidateUids.length) {
+    action.uid = ch.candidateUids[0];
+  } else if (ch.optional) {
+    action.uid = null;
+  }
+  const r = E.dispatch(state, action);
+  if (!r.ok && ch.optional) E.dispatch(state, { type: 'resolveChoice', player: p, uid: null });
+}
+
 /* ---------- AI scheduling ---------- */
 function scheduleAi() {
   if (!state || state.phase === 'ended') { render(); return; }
   clearTimeout(aiTimer);
+  if (mode === 'ai' && state.pendingChoice && state.pendingChoice.player === oppPlayer()) {
+    aiTimer = setTimeout(function () { aiResolveChoice(); render(); scheduleAi(); }, 700);
+    return;
+  }
   if (mode === 'ai') {
     if (state.phase === 'mulligan' && mulliganExpected() === oppPlayer()) {
       aiTimer = setTimeout(function () {
@@ -189,33 +224,45 @@ function scheduleAi() {
     const c = state.pendingCombat;
     if (c && c.stage === 'evade' && c.defenderPlayer === oppPlayer()) {
       aiTimer = setTimeout(function () {
-        applyAction({ type: 'evade', player: oppPlayer(), uid: AI.decideEvade(state, oppPlayer()) });
+        const r = applyAction({ type: 'evade', player: oppPlayer(), uid: AI.decideEvade(state, oppPlayer()) });
+        if (!r.ok) applyAction({ type: 'evade', player: oppPlayer(), uid: null });
       }, 700);
       return;
     }
     if (c && c.stage === 'critical' && c.attackerPlayer === oppPlayer()) {
       aiTimer = setTimeout(function () {
-        applyAction({ type: 'critical', player: oppPlayer(), uid: AI.decideCritical(state, oppPlayer()) });
+        const r = applyAction({ type: 'critical', player: oppPlayer(), uid: AI.decideCritical(state, oppPlayer()) });
+        if (!r.ok) applyAction({ type: 'critical', player: oppPlayer(), uid: null });
       }, 700);
       return;
     }
     if (!c && state.phase !== 'mulligan' && state.active === oppPlayer()) {
       aiTimer = setTimeout(function () {
         AI.takeTurn(state, oppPlayer(), function (a) {
-          const r = E.dispatch(state, a); render(); return r;
+          const r = E.dispatch(state, a);
+          let g = 0;
+          while (state.pendingChoice && state.pendingChoice.player === oppPlayer() && g++ < 10) aiResolveChoice();
+          render(); return r;
         });
         render(); scheduleAi();
       }, 800);
     }
   } else if (mode === 'aivsai') {
     aiTimer = setTimeout(function () {
-      if (state.phase === 'mulligan') {
+      if (state.pendingChoice) {
+        aiResolveChoice();
+      } else if (state.phase === 'mulligan') {
         const p = mulliganExpected(); // 先攻先換手
         E.dispatch(state, { type: 'mulligan', player: p, doIt: AI.decideMulligan(state, p) });
       } else if (state.pendingCombat) {
         const c = state.pendingCombat;
-        if (c.stage === 'critical') E.dispatch(state, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(state, c.attackerPlayer) });
-        else E.dispatch(state, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(state, c.defenderPlayer) });
+        if (c.stage === 'critical') {
+          const r = E.dispatch(state, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(state, c.attackerPlayer) });
+          if (!r.ok) E.dispatch(state, { type: 'critical', player: c.attackerPlayer, uid: null });
+        } else {
+          const r = E.dispatch(state, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(state, c.defenderPlayer) });
+          if (!r.ok) E.dispatch(state, { type: 'evade', player: c.defenderPlayer, uid: null });
+        }
       } else {
         AI.takeTurn(state, state.active, function (a) {
           const r = E.dispatch(state, a);
@@ -306,11 +353,20 @@ function renderPlayerArea(container, p, isMine) {
     rowEl.innerHTML = '<div class="rowLabel">' + (row === 'vanguard' ? '前衛' : '後衛') + '</div>';
     E.unitsOf(state, p).filter(function (u) { return u.row === row; }).forEach(function (u) {
       const code = E.codeOf(state, E.topUid(u));
-      const targetable = isHumanTurn() && state.phase === 'action' && selectedUnitId &&
-        E.legalAttackTargets(state, selectedUnitId).includes(u.id);
+      const targetable = isHumanTurn() && (
+        (state.pendingChoice && state.pendingChoice.candidateUnitIds &&
+          state.pendingChoice.candidateUnitIds.includes(u.id)) ||
+        (pendingCostSelection && selectionCandidateUnitIds().includes(u.id)) ||
+        (state.phase === 'action' && selectedUnitId &&
+          E.legalAttackTargets(state, selectedUnitId).includes(u.id)));
       rowEl.appendChild(cardEl(code, {
         tapped: u.tapped, power: E.unitPower(state, u), stackCount: u.stack.length,
-        badge: u.isMC ? '主人公' : null, selected: selectedUnitId === u.id, targetable,
+        badge: u.isMC ? '主人公' : null,
+        selected: selectedUnitId === u.id ||
+          !!(pendingCostSelection && (pendingCostSelection.targetUnitId === u.id ||
+            (pendingCostSelection.targetUnitIds || []).includes(u.id) ||
+            (pendingCostSelection.costUnitIds || []).includes(u.id))),
+        targetable,
         onClick: function () { onUnitClick(u); },
       }));
     });
@@ -342,9 +398,12 @@ function renderPlayerArea(container, p, isMine) {
       if (b.faceUp) {
         const el = cardEl(E.codeOf(state, b.uid), {
           mini: true,
-          selected: !!(pendingCostSelection && isMine && pendingCostSelection.flipBondIndexes.includes(i)),
+          selected: !!(pendingCostSelection && isMine &&
+            (pendingCostSelection.flipBondIndexes.includes(i) ||
+             (pendingCostSelection.sendBondIndexes || []).includes(i) ||
+             pendingCostSelection.targetUid === b.uid)),
           onClick: function () {
-            if (pendingCostSelection && isMine) { toggleCostFlipBond(i); return; }
+            if (pendingCostSelection && isMine) { onBondSelectionClick(i, b.uid); return; }
             if (isMine && confirm('手動翻這張絆為裏側？')) applyAction({ type: 'manual', player: p, kind: 'flipBond', index: i });
           },
         });
@@ -353,6 +412,7 @@ function renderPlayerArea(container, p, isMine) {
         const el = backEl('絆'); el.classList.add('mini');
         el.title = '裏側絆（點擊手動翻開）';
         el.addEventListener('click', function () {
+          if (pendingCostSelection && isMine) { onBondSelectionClick(i, b.uid); return; }
           if (isMine && confirm('手動翻開這張絆？')) applyAction({ type: 'manual', player: p, kind: 'flipBond', index: i });
         });
         br.appendChild(el);
@@ -378,29 +438,134 @@ function renderHand() {
   pl.hand.forEach(function (uid) {
     wrap.appendChild(cardEl(E.codeOf(state, uid), {
       selected: selectedHandUid === uid ||
-        !!(pendingCostSelection && pendingCostSelection.discardUids.includes(uid)),
+        !!(pendingCostSelection && (pendingCostSelection.discardUids.includes(uid) ||
+          pendingCostSelection.targetUid === uid)),
       onClick: function () { onHandClick(uid); },
     }));
   });
   area.appendChild(wrap);
 }
 
+/* ---------- 選目標+費用 helpers ---------- */
+function selectionSrcUnit(sel) { return state.units[sel.unitId]; }
+function selectionCandidateUnitIds() {
+  const sel = pendingCostSelection;
+  if (!sel || !sel.def) return [];
+  const src = selectionSrcUnit(sel);
+  if (!src) return [];
+  const ids = [];
+  if (sel.def.target && sel.def.target.indexOf('choose') === 0 &&
+      !['chooseRetreatCard', 'chooseHandCard', 'chooseBondCard', 'chooseDeckCard'].includes(sel.def.target)) {
+    E.legalTargetUnits(state, src, sel.def).forEach(function (u) { ids.push(u.id); });
+  }
+  if (sel.def.cost && sel.def.cost.tapAlly) {
+    E.costTapAllyCandidates(state, src, sel.def.cost.tapAlly)
+      .forEach(function (u) { if (!ids.includes(u.id)) ids.push(u.id); });
+  }
+  return ids;
+}
+function selectionCandidateCardUids() {
+  const sel = pendingCostSelection;
+  if (!sel || !sel.def) return [];
+  const src = selectionSrcUnit(sel);
+  if (!src) return [];
+  if (['chooseRetreatCard', 'chooseHandCard', 'chooseBondCard', 'chooseDeckCard'].includes(sel.def.target))
+    return E.legalTargetCards(state, src, sel.def);
+  return [];
+}
+function selectionReady(sel) {
+  if (sel.discardUids.length !== sel.discardNeeded) return false;
+  if (sel.flipBondIndexes.length !== sel.flipNeeded) return false;
+  if ((sel.costUnitIds || []).length !== (sel.tapAllyNeeded || 0)) return false;
+  if ((sel.sendBondIndexes || []).length !== (sel.sendBondNeeded || 0)) return false;
+  const def = sel.def || {};
+  if (def.target && def.target.indexOf('choose') === 0) {
+    if (def.targetCount === 'any') return true;
+    if (['chooseRetreatCard', 'chooseHandCard', 'chooseBondCard', 'chooseDeckCard'].includes(def.target))
+      return !!sel.targetUid;
+    return !!sel.targetUnitId || (sel.targetUnitIds || []).length > 0;
+  }
+  return true;
+}
+function startSelection(unit, effectIndex, def, forChoice) {
+  const cost = def.cost || {};
+  pendingCostSelection = {
+    unitId: unit.id, effectIndex, def, forChoice: !!forChoice,
+    discardNeeded: cost.discard || 0, flipNeeded: cost.flipBond || 0,
+    tapAllyNeeded: cost.tapAlly ? (cost.tapAlly.count || 1) : 0,
+    sendBondNeeded: (cost.sendBondToRetreat || 0) + (cost.sendFaceDownBondToRetreat || 0),
+    discardUids: [], flipBondIndexes: [], costUnitIds: [], sendBondIndexes: [],
+    targetUnitId: null, targetUnitIds: [], targetUid: null,
+  };
+  render();
+}
+function selectionNeedsChoice(def) {
+  const cost = def.cost || {};
+  return !!(cost.discard || cost.flipBond || cost.tapAlly ||
+    cost.sendBondToRetreat || cost.sendFaceDownBondToRetreat ||
+    (def.target && def.target.indexOf('choose') === 0));
+}
+function costLabelOf(def) {
+  const cost = def.cost || {};
+  return [cost.tap ? '橫置' : '', cost.discard ? '棄' + cost.discard : '',
+    cost.flipBond ? '翻絆' + cost.flipBond : '',
+    cost.tapAlly ? '橫置味方' + (cost.tapAlly.count || 1) : '',
+    cost.tapMainCharacter ? '橫置主人公' : '',
+    cost.destroySelf ? '破壞自身' : '', cost.retreatSelf ? '自身退避' : '',
+    cost.sendBondToRetreat ? '送絆' + cost.sendBondToRetreat + '至退避' : '',
+    cost.sendFaceDownBondToRetreat ? '送裏側絆至退避' : '']
+    .filter(Boolean).join('・');
+}
+function onBondSelectionClick(index, uid) {
+  const sel = pendingCostSelection; if (!sel) return;
+  const pl = state.players[myPlayer];
+  if (sel.def && sel.def.target === 'chooseBondCard' &&
+      selectionCandidateCardUids().includes(uid)) {
+    sel.targetUid = sel.targetUid === uid ? null : uid; render(); return;
+  }
+  if ((sel.sendBondNeeded || 0) > 0 &&
+      (!(sel.def.cost && sel.def.cost.sendFaceDownBondToRetreat) || !pl.bonds[index].faceUp)) {
+    const i = sel.sendBondIndexes.indexOf(index);
+    if (i >= 0) sel.sendBondIndexes.splice(i, 1);
+    else if (sel.sendBondIndexes.length < sel.sendBondNeeded) sel.sendBondIndexes.push(index);
+    render(); return;
+  }
+  toggleCostFlipBond(index);
+}
+
 function promptText() {
   if (!state) return '';
   if (state.phase === 'ended') return '🏆 ' + state.players[state.winner].name + ' 獲勝！';
   if (mode === 'aivsai') return 'AI 對 AI 觀戰中…';
+  if (state.pendingChoice) {
+    const ch = state.pendingChoice;
+    if (ch.player !== myPlayer) return '等待對手選擇：' + ch.label + '…';
+    return '請選擇：' + ch.label + (ch.optional ? '（可取消）' : '（不可取消）') +
+      '。點場上單位/手牌或下方候選卡（懸停看大圖與完整效果文）。';
+  }
   const c = state.pendingCombat;
   if (c) {
     const atk = state.units[c.attackerId], def = state.units[c.defenderId];
     const base = '戰鬥：' + (atk ? E.unitName(state, atk) : '?') + ' ' + E.combatPower(state, 'atk') +
       ' vs ' + (def ? E.unitName(state, def) : '?') + ' ' + E.combatPower(state, 'def') + '。';
-    if (c.stage === 'critical') return base + (c.attackerPlayer === myPlayer ? '點選同角色手牌宣告必殺攻擊，或按「不宣告」。' : '等待對手宣告必殺攻擊…');
-    return base + (c.defenderPlayer === myPlayer ? '點選同角色手牌宣告神速迴避，或按「不迴避」。' : '等待對手宣告神速迴避…');
+    if (c.stage === 'critical') return base + (c.noCritical ? '本次戰鬥不可必殺攻擊（奇蹟紋章等）。' : '') +
+      (c.attackerPlayer === myPlayer ? '點選同角色手牌宣告必殺攻擊，或按「不宣告」。' : '等待對手宣告必殺攻擊…');
+    const defUnit = state.units[c.defenderId];
+    const noEv = c.noEvade || (c.noEvadeNonMC && defUnit && !defUnit.isMC);
+    return base + (noEv ? '本次戰鬥不可迴避（神射紋章等）。' : '') +
+      (c.defenderPlayer === myPlayer ? '點選同角色手牌宣告神速迴避，或按「不迴避」。' : '等待對手宣告神速迴避…');
   }
   if (pendingCostSelection) {
     const sel = pendingCostSelection;
-    return '選擇[起]費用：棄手牌 ' + sel.discardUids.length + '/' + sel.discardNeeded +
-      '（點手牌）、翻絆 ' + sel.flipBondIndexes.length + '/' + sel.flipNeeded + '（點自己表側絆），選滿後按確認發動。';
+    const parts = [];
+    if (sel.def && sel.def.target && sel.def.target.indexOf('choose') === 0)
+      parts.push('目標' + (sel.targetUnitId || sel.targetUid ? '已選' : '未選') + '（點場上單位或候選卡）');
+    if (sel.discardNeeded) parts.push('棄手牌 ' + sel.discardUids.length + '/' + sel.discardNeeded + '（點手牌）');
+    if (sel.flipNeeded) parts.push('翻絆 ' + sel.flipBondIndexes.length + '/' + sel.flipNeeded + '（點表側絆）');
+    if (sel.tapAllyNeeded) parts.push('橫置味方 ' + sel.costUnitIds.length + '/' + sel.tapAllyNeeded + '（點味方單位）');
+    if (sel.sendBondNeeded) parts.push('送絆至退避 ' + sel.sendBondIndexes.length + '/' + sel.sendBondNeeded + '（點絆）');
+    return '選擇[' + (sel.def.name_zh || sel.def.name_en || '效果') + '] ' +
+      parts.join('、') + '，選滿後按確認發動（可取消）。';
   }
   if (!isHumanTurn()) return state.phase === 'mulligan' ? '等待對手決定換手（先攻先決定）…' : '等待對手行動…';
   switch (state.phase) {
@@ -425,6 +590,85 @@ function renderButtons() {
     return;
   }
   if (!isHumanTurn()) return;
+  // 待選（觸發效果）：來源卡小圖 + 候選卡小圖按鈕（懸停大圖），可取消依規則
+  if (state.pendingChoice && !pendingCostSelection) {
+    const ch = state.pendingChoice;
+    if (ch.sourceCode && DATA.cards[ch.sourceCode])
+      box.appendChild(cardEl(ch.sourceCode, { mini: true }));
+    if (ch.kind === 'optionalEffect') {
+      btn('發動[' + (ch.def.name_zh || ch.def.name_en || '效果') + ']' +
+        (costLabelOf(ch.def) ? '（費用：' + costLabelOf(ch.def) + '）' : ''), function () {
+        if (selectionNeedsChoice(ch.def)) startSelection(ch.srcUnit, 0, ch.def, true);
+        else applyAction({ type: 'resolveChoice', player: myPlayer, uid: 'activate' });
+      }, true);
+      btn('不發動', function () {
+        applyAction({ type: 'resolveChoice', player: myPlayer, uid: null });
+      });
+      return;
+    }
+    (ch.candidateUnitIds || []).forEach(function (id) {
+      const u = state.units[id]; if (!u) return;
+      const code = E.codeOf(state, E.topUid(u));
+      const wrap = document.createElement('span'); wrap.className = 'choiceCand';
+      wrap.appendChild(cardEl(code, { mini: true, onClick: function () {
+        applyAction({ type: 'resolveChoice', player: myPlayer, unitId: id });
+      } }));
+      const b = btn(E.unitName(state, u) + '（' + (u.row === 'vanguard' ? '前衛' : '後衛') + '）', function () {
+        applyAction({ type: 'resolveChoice', player: myPlayer, unitId: id });
+      });
+      wrap.appendChild(b); box.appendChild(wrap);
+    });
+    (ch.candidateUids || []).forEach(function (uid) {
+      const code = E.codeOf(state, uid);
+      const wrap = document.createElement('span'); wrap.className = 'choiceCand';
+      wrap.appendChild(cardEl(code, { mini: true, onClick: function () {
+        applyAction({ type: 'resolveChoice', player: myPlayer, uid });
+      } }));
+      const b = btn(E.cardName(state, uid), function () {
+        applyAction({ type: 'resolveChoice', player: myPlayer, uid });
+      });
+      wrap.appendChild(b); box.appendChild(wrap);
+    });
+    if (ch.optional) btn('取消（不發動）', function () {
+      applyAction({ type: 'resolveChoice', player: myPlayer, uid: null });
+    });
+    return;
+  }
+  if (pendingCostSelection) {
+    const sel = pendingCostSelection;
+    const src = selectionSrcUnit(sel);
+    if (src) box.appendChild(cardEl(E.codeOf(state, E.topUid(src)), { mini: true }));
+    // 候選卡（回收/搜尋/手牌/絆目標）：小圖+名稱，懸停看大圖完整效果文
+    selectionCandidateCardUids().forEach(function (uid) {
+      const code = E.codeOf(state, uid);
+      const wrap = document.createElement('span'); wrap.className = 'choiceCand';
+      wrap.appendChild(cardEl(code, { mini: true, selected: sel.targetUid === uid,
+        onClick: function () { sel.targetUid = sel.targetUid === uid ? null : uid; render(); } }));
+      const b = btn(E.cardName(state, uid), function () {
+        sel.targetUid = sel.targetUid === uid ? null : uid; render();
+      });
+      if (sel.targetUid === uid) b.className = 'primary';
+      wrap.appendChild(b); box.appendChild(wrap);
+    });
+    const confirmBtn = btn('確認發動[' + (sel.def.name_zh || sel.def.name_en || '效果') + ']', function () {
+      const payload = {
+        discardUids: sel.discardUids.slice(), flipBondIndexes: sel.flipBondIndexes.slice(),
+        costUnitIds: sel.costUnitIds.slice(), sendBondIndexes: sel.sendBondIndexes.slice(),
+        targetUnitId: sel.targetUnitId, targetUnitIds: sel.targetUnitIds.slice(),
+        targetUid: sel.targetUid,
+      };
+      if (sel.forChoice) {
+        applyAction(Object.assign({ type: 'resolveChoice', player: myPlayer,
+          uid: sel.targetUid || 'activate', unitId: sel.targetUnitId }, payload));
+      } else {
+        applyAction(Object.assign({ type: 'activate', player: myPlayer,
+          unitId: sel.unitId, effectIndex: sel.effectIndex }, payload));
+      }
+    }, true);
+    confirmBtn.disabled = !selectionReady(sel);
+    btn('取消選擇', function () { pendingCostSelection = null; render(); });
+    return;
+  }
   const c = state.pendingCombat;
   if (c) {
     if (c.stage === 'critical' && c.attackerPlayer === myPlayer)
@@ -445,19 +689,6 @@ function renderButtons() {
     }
     btn('結束出撃 → 行動階段', function () { applyAction({ type: 'endDeploy', player: myPlayer }); });
   } else if (state.phase === 'action') {
-    if (pendingCostSelection) {
-      const sel = pendingCostSelection;
-      const ready = sel.discardUids.length === sel.discardNeeded && sel.flipBondIndexes.length === sel.flipNeeded;
-      const confirmBtn = btn('確認發動[起]（棄' + sel.discardUids.length + '・翻絆' + sel.flipBondIndexes.length + '）', function () {
-        applyAction({
-          type: 'activate', player: myPlayer, unitId: sel.unitId, effectIndex: sel.effectIndex,
-          discardUids: sel.discardUids.slice(), flipBondIndexes: sel.flipBondIndexes.slice(),
-        });
-      }, true);
-      confirmBtn.disabled = !ready;
-      btn('取消選牌', function () { pendingCostSelection = null; render(); });
-      return;
-    }
     const u = selectedUnitId && state.units[selectedUnitId];
     if (u && u.owner === myPlayer) {
       const moveBtn = btn(u.tapped ? '已橫置，無法移動' : '移動至' + (u.row === 'vanguard' ? '後衛' : '前衛') + '（移動後橫置）',
@@ -465,21 +696,12 @@ function renderButtons() {
       moveBtn.disabled = !!u.tapped;
       const defs = E.effectsFor(state, E.codeOf(state, E.topUid(u))).filter(function (d) { return d.trigger === 'activate'; });
       defs.forEach(function (d, i) {
-        const cost = d.cost || {};
-        const costLabel = [cost.tap ? '橫置' : '', cost.discard ? '棄' + cost.discard : '', cost.flipBond ? '翻絆' + cost.flipBond : '']
-          .filter(Boolean).join('・');
-        btn('[起] ' + (d.name_zh || d.name_en || '效果') + (costLabel ? '（費用：' + costLabel + '）' : ''), function () {
-          if (cost.discard || cost.flipBond) {
-            // 費用對象由玩家選牌，不自動棄第一張/翻第一張。
-            pendingCostSelection = {
-              unitId: u.id, effectIndex: i,
-              discardNeeded: cost.discard || 0, flipNeeded: cost.flipBond || 0,
-              discardUids: [], flipBondIndexes: [],
-            };
-            render();
-          } else {
-            applyAction({ type: 'activate', player: myPlayer, unitId: u.id, effectIndex: i });
-          }
+        const costLabel = costLabelOf(d);
+        const targetLabel = d.target && d.target.indexOf('choose') === 0 ? '・選目標' : '';
+        btn('[起] ' + (d.name_zh || d.name_en || '效果') +
+          (costLabel ? '（費用：' + costLabel + '）' : '') + targetLabel, function () {
+          if (selectionNeedsChoice(d)) startSelection(u, i, d, false);
+          else applyAction({ type: 'activate', player: myPlayer, unitId: u.id, effectIndex: i });
         });
       });
       if (!defs.length) {
@@ -532,6 +754,31 @@ function renderManual() {
   });
   btn('手動破寶玉', function () { if (confirm('手動破自己1個寶玉？（寶玉0時無寶玉可破，不判負）')) applyAction({ type: 'manual', player: p, kind: 'breakOrb' }); });
   btn('手動寶玉+1', function () { applyAction({ type: 'manual', player: p, kind: 'addOrb' }); });
+  btn('選取手牌放絆區', function () {
+    if (!selectedHandUid) return flashPrompt('先點選一張手牌');
+    applyAction({ type: 'manual', player: p, kind: 'handToBond', uid: selectedHandUid });
+  });
+  // 退避區清單：小圖（懸停大圖）+ 回收/登場按鈕，供未自動回收/登場效果手動處理
+  if (state && state.players[p].retreat.length) {
+    const head = document.createElement('div'); head.className = 'hint';
+    head.textContent = '退避區（' + state.players[p].retreat.length + '）：';
+    box.appendChild(head);
+    state.players[p].retreat.slice().reverse().forEach(function (uid) {
+      const wrap = document.createElement('span'); wrap.className = 'choiceCand';
+      wrap.appendChild(cardEl(E.codeOf(state, uid), { mini: true }));
+      const rb = document.createElement('button'); rb.textContent = '回收';
+      rb.disabled = mode === 'aivsai' || state.phase === 'ended';
+      rb.addEventListener('click', function () {
+        applyAction({ type: 'manual', player: p, kind: 'recover', uid });
+      });
+      const db = document.createElement('button'); db.textContent = '登場前衛';
+      db.disabled = mode === 'aivsai' || state.phase === 'ended';
+      db.addEventListener('click', function () {
+        applyAction({ type: 'manual', player: p, kind: 'deployFromRetreat', uid, row: 'vanguard' });
+      });
+      wrap.append(rb, db); box.appendChild(wrap);
+    });
+  }
 }
 
 function renderLog() {
@@ -579,7 +826,18 @@ function toggleCostFlipBond(index) {
 }
 function onHandClick(uid) {
   if (!state || mode === 'aivsai') return;
-  if (pendingCostSelection) { toggleCostDiscard(uid); return; }
+  if (state.pendingChoice && state.pendingChoice.player === myPlayer &&
+      (state.pendingChoice.candidateUids || []).includes(uid)) {
+    applyAction({ type: 'resolveChoice', player: myPlayer, uid }); return;
+  }
+  if (pendingCostSelection) {
+    const sel = pendingCostSelection;
+    if (sel.def && sel.def.target === 'chooseHandCard' &&
+        selectionCandidateCardUids().includes(uid)) {
+      sel.targetUid = sel.targetUid === uid ? null : uid; render(); return;
+    }
+    toggleCostDiscard(uid); return;
+  }
   selectedHandUid = selectedHandUid === uid ? null : uid;
   const c = state.pendingCombat;
   if (c && isHumanTurn()) {
@@ -597,6 +855,36 @@ function onHandClick(uid) {
 }
 function onUnitClick(unit) {
   if (!state || mode === 'aivsai') return;
+  if (state.pendingChoice && state.pendingChoice.player === myPlayer &&
+      (state.pendingChoice.candidateUnitIds || []).includes(unit.id) &&
+      !pendingCostSelection) {
+    applyAction({ type: 'resolveChoice', player: myPlayer, unitId: unit.id }); return;
+  }
+  if (pendingCostSelection) {
+    const sel = pendingCostSelection;
+    const src = selectionSrcUnit(sel);
+    const isTargetCand = src && sel.def.target && sel.def.target.indexOf('choose') === 0 &&
+      E.legalTargetUnits(state, src, sel.def).some(function (u) { return u.id === unit.id; });
+    if (isTargetCand) {
+      if (sel.def.targetCount === 'any') {
+        const i = sel.targetUnitIds.indexOf(unit.id);
+        if (i >= 0) sel.targetUnitIds.splice(i, 1); else sel.targetUnitIds.push(unit.id);
+      } else {
+        sel.targetUnitId = sel.targetUnitId === unit.id ? null : unit.id;
+        sel.targetUnitIds = sel.targetUnitId ? [sel.targetUnitId] : [];
+      }
+      render(); return;
+    }
+    if (sel.tapAllyNeeded && src && sel.def.cost && sel.def.cost.tapAlly &&
+        E.costTapAllyCandidates(state, src, sel.def.cost.tapAlly)
+          .some(function (u) { return u.id === unit.id; })) {
+      const i = sel.costUnitIds.indexOf(unit.id);
+      if (i >= 0) sel.costUnitIds.splice(i, 1);
+      else if (sel.costUnitIds.length < sel.tapAllyNeeded) sel.costUnitIds.push(unit.id);
+      render(); return;
+    }
+    return;
+  }
   // deploy phase: selected hand + own same-name unit = class change
   if (state.phase === 'deploy' && isHumanTurn() && selectedHandUid && unit.owner === myPlayer) {
     const card = E.cardOf(state, selectedHandUid);

@@ -1,320 +1,225 @@
 # 效果自動化狀態（EFFECTS-STATUS）
 
-> 本文件說明通用效果引擎的格式，以及全卡池（`data/cards.json`，2,587 張唯一卡、
-> 5,478 個技能）逐卡效果定義的自動化彙總。`data/effects.json` 為正式定義，
-> 由 `data-src/build_effects.py` 批次產生（見下方「重現方式」）。
-> 異圖/同卡名共用同一 cardCode 資料（`data/printings.json`），不需為異圖另寫定義。
+> 全卡池（`data/cards.json`，2,587 張唯一卡、5,478 個技能）的效果自動化彙總。
+> `data/effects.json` 為正式定義，由 `data-src/build_effects.py` 嚴格模式比對產生。
+> 異圖共用同一 cardCode，不需另寫定義。規則權威：綜合規則 Ver.1.35。
 
 ## 原則
 
-- 只對「整段英文技能文字完全符合模式、引擎能正確結算」的技能寫定義，
-  寧可少寫不可寫錯：含額外條件、選目標、複合效果、引擎不支援的機制者不寫，
-  列入下方未自動分類。比對為全段錨定（anchored），多一個子句就不自動化。
-- 沒有自動定義的效果**不會假裝執行**：UI 卡片詳情標示「未自動執行」，
-  對戰紀錄中若觸發到未支援的效果類型也會明寫「未自動執行，請手動處理」。
-- 手動處理：UI 右側「手動操作」面板提供抽牌、棄牌、戰鬥力 ±10、移動、橫置/重置、
-  翻絆（點絆卡）、單位退避、破寶玉、寶玉 +1、移至無限區等基本操作；
-  手動操作會寫入對戰紀錄並在 P2P 同步。
+- 只對「整段英文技能文字完全符合模式、引擎能正確結算」的技能寫定義；
+  比對全段錨定，多一個未支援子句就不自動化，列入未自動分類明標。
+- 沒有自動定義的效果不會假裝執行：UI 卡片詳情標示「未自動執行」，
+  手動操作面板提供抽牌/棄牌/戰鬥力 ±10/移動/橫置重置/翻絆/退避/破寶玉/
+  寶玉 +1/無限區/手牌放絆/退避區回收與登場等基本操作（寫入紀錄、P2P 同步）。
 
-## 正式彙總（2026-12-31，全卡池第二階段）
+## 正式彙總（2026-12-31，第三階段）
 
 | 項目 | 數量 |
 |---|---|
 | 卡片總數 | 2,587 張 |
 | 技能總數 | 5,478 個 |
-| 效果定義總數 | 883 條（原有 154 條全數保留 + 本次新增 729 條） |
-| 已自動技能 | 860 個（15.7%） |
-| 未自動技能 | 4,618 個 |
-| 已自動卡數（至少 1 個技能已自動） | 767 張（29.6%） |
-| 全部技能皆已自動的卡 | 50 張 |
-| 部分自動的卡 | 717 張 |
-| 完全未自動的卡 | 1,820 張 |
+| 效果定義總數 | 2,634 條（第二階段 883 條） |
+| 已自動技能 | **2,567 個（46.9%）**（第二階段 860 個、15.7%） |
+| 未自動技能 | 2,911 個 |
+| 至少 1 個技能已自動的卡 | 1,774 張（68.6%） |
+| 全部技能皆已自動的卡 | 604 張 |
+| 部分自動的卡 | 1,170 張 |
+| 完全未自動的卡 | 813 張 |
 
-覆蓋率計算方式（可重現）：技能計為已自動，當且僅當 `effects.json` 中該卡號下
-有 `name_en` 與該技能相同的定義（已驗證沒有任何卡有兩個同名技能）。
-一個技能可有多條定義（如「與 X 戰鬥時 +X」攻防各一條、回合開始移動＋加成兩條），
-技能數只計一次。重跑產生腳本為冪等（idempotent），既有定義逐字保留為前綴。
-
-### 重現方式
+覆蓋率計算：技能計為已自動，當且僅當 `effects.json` 中該卡號下有 `name_en`
+相同的定義（已驗證無同卡同名技能）。一技能可有多條定義，技能數只計一次。
+重跑產生腳本為冪等，既有定義逐字保留為前綴（本次修正 7 條不可能條件的
+非主人公擊破定義後重新產生，見下方規則例外）。
 
 ```sh
-python3 data-src/build_effects.py            # 合併產生 data/effects.json 並印統計
-python3 data-src/build_effects.py --dry-run  # 只印統計（各模式數量、覆蓋率、未自動分類）
-python3 data-src/build_effects.py --check    # 驗證 effects.json：key 存在、欄位值在引擎支援集合內
+python3 data-src/build_effects.py            # 合併產生並印統計
+python3 data-src/build_effects.py --dry-run  # 只印統計
+python3 data-src/build_effects.py --check    # 驗證 effects.json 欄位在引擎支援集合內
+node tests/run.js                            # 241 斷言（含 AI 對 AI 36 局模擬）
 ```
 
-### 已自動定義依 trigger 統計（883 條）
+### 定義依 trigger 統計（2,634 條）
 
 | trigger | 數量 | 說明 |
 |---|---|---|
-| onAttack | 340 | [常] 我方回合/攻擊特定對象加成、與 X 戰鬥的攻擊側 |
-| onSupportSuccess | 309 | 攻擊紋章 276（+20×275、+30×1）＋防禦紋章 33（+20×32、+10×1） |
-| activate | 137 | [起] 費用引擎支援（翻絆/橫置；含原有棄牌費用 4 條）；oncePerTurn 114 條 |
-| aura | 47 | [常] 絆張數/列/無條件光環（self 46、otherAllies 1） |
-| onDefense | 41 | [常] 對手回合/受特定對象攻擊加成、與 X 戰鬥的防禦側 |
-| onDeploy | 3 | 登場時本回合戰鬥力 +10 |
-| onDestroyEnemy | 3 | 擊破時重置/翻絆/其他味方加成（原有 1 條） |
-| onTurnStart | 3 | 回合開始移動（2 個技能，其中 1 個另含加成共 2 條） |
-| onDestroyed | 0 | 全卡池無符合嚴格條件者（皆為選目標/翻寶玉/支付費用） |
+| onSupportSuccess | 856 | 紋章：攻擊/防禦加成、奇蹟、神射、英雄、飛行、魔道、命運、黑暗、盜賊、龍族/聖血、條件加成 |
+| activate | 737 | [起] 含選目標（味方/敵方/退避區/手牌/絆/牌組）、複合費用 |
+| onAttack | 445 | [常] 攻擊加成（含否定/OR/支援卡條件） |
+| aura | 264 | [常] 光環（自身/全體/其他/主人公/指定名味方/敵全體、回合限定、不可擊破、不可被攻擊） |
+| onDefense | 156 | [常] 防禦加成 |
+| onDestroyEnemy | 79 | 擊破敵方/主人公（破寶玉只觸發主人公專用） |
+| onAttackEnd | 30 | 攻擊結束（多為可選移動 Canto） |
+| onDeploy | 22 | 登場時（含可選支付費用） |
+| onTurnStart / onTurnEnd | 11 / 10 | 回合開始/結束 |
+| onEnemyDestroyed | 7 | 敵方單位被擊破時 |
+| onAllyDeploy | 6 | 他味方登場/轉職時 |
+| onMcAttacked | 5 | 主人公被攻擊時 |
+| onOrbDestroyed | 3 | 寶玉被破壞時 |
+| onDestroyed | 2 | 自身被擊破時 |
+| spec | 1 | X 費用＝寶玉數 |
 
-effect.type 分布：power 856、draw 14、moveSelf 7、untapSelf 4、flipBondUp 2、
-addOrb 0、retreatSelf 0（無符合嚴格條件的純加寶玉/自身退避文字，模式已備但未命中）。
+effect.type 分布：power 1497、moveTarget 146、recoverToHand 138、
+chooseMoveAlly 132、noCritical 122、drawThenDiscard 98、moveSelf 59、
+orbBreak 58、draw 51、range 43、composite 41、noEvadeNonMC 35、
+opponentDiscard 32、destroyTarget 28、drawThenDeckTop 23、immuneDestroy 21、
+revealOpponentTopMayRetreat 20、untapSelf 16、moveSupportedAtCombatEnd 15、
+handToBondOptional 7、untapTarget 7、canAttackBackLine 6、noEvade 6、
+chooseMoveEnemy 6、revealOwnTopMayRetreat 5、cannotBeAttacked 5、
+deployChosen 5、bondToHand 3、handToBond 3、flipBondUp 2、
+moveMainCharacter 2、deckToHand 1、deployCostEqualsOrbs 1。
+oncePerTurn 397 條（所有 trigger 皆強制）、optional 115 條、選目標 388 條。
 
-### 本次批次模式與數量
+### 第三階段新增模式（build_effects.py 模式統計，matched 技能數）
 
-「命中技能」＝全卡池中整段文字符合該模式的技能數；「新增」＝本次新自動化的
-技能/定義數（其餘命中者原已有定義）。模式定義見 `data-src/build_effects.py` 的
-`PATTERNS`，全部為整段文字錨定比對。
+| 模式 | 技能數 | 內容 |
+|---|---:|---|
+| act（擴充後總計） | 737 | [起] 選目標移動/加成/破壞/退避/橫置重置、回收（Heal 等）、搜尋牌組、手牌放絆、絆回手、登場、取得射程/屬性、不可迴避、破寶玉數、後衛攻擊；費用含棄指定卡、翻指定絆、橫置味方（屬性/紋章/卡名/費用上限）、橫置主人公、送絆退避、自身退避/擊破；條件含列/絆數/表裏絆/未橫置/味方名 |
+| supp_general | 547 | 奇蹟（不可必殺）122、飛行/掩護（選味方移動）約 132、魔道抽棄、命運抽放牌頂、黑暗對手棄牌、盜賊看對手牌頂、龍族/聖血手牌放絆、英雄破寶玉 2、神射不可迴避、被支援單位屬性/紋章/顏色/卡名/無紋章條件加成、戰鬥結束移動攻擊單位 |
+| cont_general | 368 | 非魔道等否定屬性、OR 屬性、非主人公/登場費用條件、支援卡名/紋章/屬性/顏色、味方名存在/數量、屬性/紋章味方數、手牌/絆/寶玉數、絆紋章數、指定名味方/主人公/全體光環、回合限定光環、不可被擊破、不可被攻擊 |
+| auto_general | 168 | 每回合 1 次、可選支付費用（先確認再付）、選目標佇列、攻擊結束、回合結束、他味方登場/轉職、主人公被攻擊、寶玉破壞、敵被擊破、等級/轉職技能門檻 |
+| spec | 1 | B22-012SR 出撃費用＝寶玉數 |
 
-| 模式 | 命中技能 | 新增技能 | 新增定義 |
-|---|---|---|---|
-| 攻擊/防禦紋章（無條件 +X） | 309 | 246 | 246 |
-| [常] 攻擊特定屬性敵方 +X（飛行/龍/魔物/牙/魔道/劍/槍/斧/弓/獸/女性等） | 244 | 210 | 210 |
-| [常] 受特定屬性敵人攻擊 +X | 4 | 2 | 2 |
-| [常] 被攻擊時 +X | 1 | 1 | 1 |
-| [常] 與特定屬性單位戰鬥 +X（攻防各一條） | 15 | 14 | 28 |
-| [常] 攻擊主人公 +X | 21 | 20 | 20 |
-| [常] 受主人公攻擊 +X | 4 | 4 | 4 |
-| [常] 與主人公戰鬥 +X（攻防各一條） | 4 | 4 | 8 |
-| [常] 攻擊前衛/後衛敵方 +X | 5 | 4 | 4 |
-| [常] 受前衛/後衛敵人攻擊 +X | 3 | 3 | 3 |
-| [常] 與前衛/後衛敵方戰鬥 +X（攻防各一條） | 2 | 2 | 4 |
-| [常] 自身列＋對手列條件 +X | 2 | 2 | 3 |
-| [常] 我方/對手回合中 +X | 45 | 30 | 30 |
-| [常] 回合中＋位於前衛/後衛 +X | 7 | 6 | 6 |
-| [常] 回合中＋絆張數條件 +X | 2 | 2 | 2 |
-| [常] 位於前衛/後衛時 +X（光環） | 7 | 7 | 7 |
-| [常] 絆張數條件自身 +X（光環） | 36 | 34 | 34 |
-| [常] 絆張數條件其他味方 +X（光環） | 1 | 1 | 1 |
-| [常] 無條件自身 +X（光環） | 3 | 3 | 3 |
-| [起] 費用（翻絆/橫置）＋自身/全體加成、抽牌、移動、重置、翻絆（列/絆張數使用條件可） | 133 | 105 | 105 |
-| [自] 登場時本回合 +X | 3 | 3 | 3 |
-| [自] 攻擊擊破敵方時重置/翻絆（原有其他味方加成 1 條亦命中） | 3 | 2 | 2 |
-| [自] 回合開始移動（＋加成） | 2 | 2 | 3 |
-| 合計（模式命中；另有 4 個原有棄牌費用 [起] 不屬任何模式） | 856 | 707 | 729 |
+Armor：協調者已把 cards.json 的 Armour 統一為 Armor，
+`targetAffinity: "Armor"`（重甲熟練/特效）已安全啟用。
 
-註：856 個模式命中技能 + 4 個原有棄牌費用技能 = 860 個已自動技能。
-[起] 新增 105 條的 effect 分布：power 87、draw 10、moveSelf 4、untapSelf 3、
-flipBondUp 1（其餘為原有定義）；費用以翻絆 1 為主，另翻絆 2/3、
-橫置、橫置＋翻絆、無費用每回合1次抽牌等。目標屬性分布（targetAffinity，定義數，
-含攻防雙條）：Flying 199、Dragon 35、Sword 11、Tome 9、Axe 6、Monster 6、
-Lance 4、Bow 3、Fang 2、Beast 2、Female 1。
+## 選目標與待決選擇流程（engine + UI）
 
-寫法要點：
+- [起] 選目標：UI 點技能後進入選擇模式，合法單位高亮、合法卡片以
+  小圖＋名稱列出（懸停/點擊看大圖與完整效果文）；費用選擇（棄牌、翻絆、
+  橫置味方、送絆）同流程；「取消選擇」可取消（尚未支付費用）；
+  選滿才可確認。引擎在支付前驗證全部目標/費用，非法或未指定直接拒絕、
+  不付費用、不隨機代選。
+- 觸發效果的待決選擇（state.pendingChoice 佇列）：可選效果顯示
+  「發動/不發動」（不發動不付費用）；必選效果（魔道紋章棄牌、同名處理等）
+  不可取消。提示附來源卡小圖，候選附小圖，懸停大圖＋完整效果文。
+  待決期間其他行動被引擎擋下（投降除外），回合結束效果的選擇完成後才換回合。
+- AI 對手/AI 對 AI：UI 排程層以保守策略代選（主人公優先/第一候選、
+  可選效果發動、失敗則不發動）；必殺/迴避被不可必殺/不可迴避拒絕時
+  自動改為不宣告，避免卡死。ai.js 本身未改（見下方 AI 介面影響）。
 
-- [常]「我方回合中，此單位戰鬥力+X」以 `onAttack` + `duration:"combat"` 結算
-  （只在自己攻擊時有意義；用 `aura` 會在對手回合防禦時誤加）。
-  「對手回合中 +X」對稱地用 `onDefense`。位於前衛/後衛的常駐加成用
-  `aura` + `condition.row`（攻防皆生效，符合原文）。
-- 「與 X 戰鬥時 +X」拆為 `onAttack` + `onDefense` 兩條定義、同一技能。
-- [起]「移動至前衛/後衛」以 `moveSelf`（切換列）+ 相反列 `condition.row` 表示，
-  保證切換後落在指定列；原技能在已位於指定列時本就無實質作用。
-- 英文原文的少數筆誤（`..`、`. .`、`have at N or more`、`If you N or more`）
-  在比對前正規化，語意無歧義者才納入。
+## 規則例外四項（第三階段）
 
-### 取捨說明（刻意不自動化者）
+1. **必殺手牌張數修正例外（18.4.1.2.1.1.1）**：必殺費用卡先棄至退避區，
+   再以棄牌後的手牌張數等狀態計算快照加成；之後的戰鬥力變化不再倍增。
+   專測：手牌 ≤3 時 +20 光環，4 張宣告必殺棄至 3 張，快照 80、總計 160。
+2. **X 費用特殊出撃**：全池僅 B22-012SR「Gateway」為費用＝寶玉數
+   （0 寶玉時 0）。`deployCostOf` 以目前寶玉數計算，登場/轉職/費用篩選
+   皆用有效費用；其他 X 費用卡（無定義）仍不可通常登場。專測 5/3 寶玉。
+3. **同名處理（9.2）**：效果登場與手動退避區登場後檢查同角色名單位；
+   含主人公時自動保留主人公、其餘退避；不含主人公時強制待決選擇
+   保留 1 個、其餘退避（退避不觸發被擊破效果），之後再查強制進軍。專測。
+4. **多破寶玉（9.3.1.2.3.1）**：英雄紋章等 orbBreak 2 進戰鬥結算；
+   寶玉不足時現有寶玉全破、主人公留在場上；0 寶玉被擊破則主人公
+   退避並敗北。專測 1 寶玉被破 2 的情形。
+   附帶修正：破寶玉不再觸發泛用「擊破敵方」效果，只觸發主人公專用者；
+   退避（retreat）不再觸發被擊破效果；7 條同時帶 targetIsMC 與
+   targetNotMC 的不可能條件定義已修正重產。
 
-- **「may」純有益無代價者自動執行**：僅 1 例——B06-010R 擊破時「可選 1 張裏側絆
-  翻為表側」，以 `flipBondUp` 自動翻開（引擎翻第一張裏側絆，選哪張由引擎順序決定）。
-  有代價的 may（支付費用類 [自]、增幅支援可選翻絆）一律不自動：
-  引擎觸發效果不付費用，寫了會變成免費發動。may 移動（Canto 等）不自動：
-  移動未必有益，且多為攻擊結束時機（引擎無此觸發）。
-- **棄手牌費用不新增**：引擎 `cost.discard` 自動棄手牌第一張、無玩家選擇，
-  會把選擇結算錯誤；本次 55 個棄牌費用 [起] 不寫新定義。
-  原有 4 條（S02-004ST、B06-009ST、B18-034ST、B18-036ST）依「保留既有」原則保留，
-  發動前請留意手牌順序。翻絆費用同樣由引擎依絆放置順序翻，顏色選擇無法指定
-  （既有定義即如此，本次沿用並在此明示）。
-- **顏色/紋章條件紋章不寫**（約 192 個條件紋章）：條件查的是「被支援單位」的
-  紋章/顏色/名稱/屬性；引擎 `condition.color` 查來源（支援卡本身）、
-  `condition.targetColor` 查對手單位，皆非被支援單位。
-- **受非魔道攻擊 +20 不寫**（75 個，重甲專精類）：`targetAffinity` 只有正向包含、
-  無否定。攻擊非主人公（16 個）、OR 屬性（如獸或重甲、龍石或牙，91 個）同理不寫。
-- **攻擊重甲（Armored）不寫**（2 個純重甲 + 5 個獸或重甲）：
-  `cards.json` affinities 中 Armor 113 張、Armour 7 張拼法不一致，
-  `targetAffinity:"Armor"` 會漏掉 Armour 的 7 張，寧可不寫。待卡表統一拼法後可補。
-  （魔物 Monster 已有 12 張帶該 affinity，攻擊魔物 +X 本次已自動化。）
-- **持續至對手回合結束的加成不寫**（[起] 62 個、[自] 擊破後加成等）：
-  `duration:"turn"` 的 tempPower 在自己回合結束即清除，會少算對手回合的防禦加成。
-- **[自][每回合1次] 不寫**（248 個）：`oncePerTurn` 引擎僅對 activate 檢查，
-  自動觸發寫了會無限次發動（擊破重置 Galeforce 類尤其明顯）。
-- **[起] 僅未橫置時可用不寫**（35 個，移動類為主）：引擎 activate 無未橫置條件。
-- **回合限定全體/主人公光環不寫**（14 個）：`aura` 無回合限定、無指定主人公目標，
-  寫了會在對手回合也生效。無條件/絆條件的全體光環則可寫（本次 1 個）。
-- **複合效果不寫**：單條定義只能結算一種 effect；[起] 抽牌＋加攻、加攻＋改射程、
-  抽牌後選棄（魔道紋章 112 個）等不寫。自動觸發的複合效果若可拆為多條定義
-  且皆自動發動者才拆（回合開始移動＋加成 1 例）。
-- **登場/擊破抽牌幾乎不存在純粹型**：全卡池登場時效果多為支付費用、選目標或
-  主人公加成；擊破時多為支付費用、選目標、抽後選棄。故 onDeploy 僅 3 條加成、
-  onDestroyEnemy 新增僅重置與翻絆各 1 條，並非漏做。
+## 未自動技能分類（2,911 個）
 
-## 未自動技能分類（4,618 個）
+`python3 data-src/build_effects.py --dry-run` 可重現。引擎機制多已具備
+（選目標、待決佇列、可選費用、每回合 1 次、對手回合結束持續等），
+未自動主因是本文為複合/多段/特殊時機，嚴格全段比對未命中，
+寧可明標不寫錯定義：
 
-下表由 `build_effects.py` 的分類器依序歸入單一類別（合計 = 未自動總數），
-為粗分類供擴充優先序參考；個別技能可能同時有多個阻擋因素。
+| 數量 | 分類 |
+|---:|---|
+| 518 | [起] 選目標複雜變體（多目標/條件/複合） |
+| 217 | SPEC/BOND/HAND/CCS 特殊技能（組牌限制、絆區/手牌發動、視為紋章/屬性/卡名、登場限制） |
+| 215 | [自] 每回合 1 次複雜觸發/本文 |
+| 172 | [常] 味方存在/數量/特定味方複雜條件 |
+| 170 | [自] 支付費用複雜觸發/本文 |
+| 164 | [起] 其他（複合效果/特殊費用/條件） |
+| 144 | [自] 選目標複雜變體 |
+| 142 | [常] 不可被擊破/不可攻擊等限制（多數變體；同列指定名/後衛等已自動 26 條） |
+| 106 | SUPP 其他紋章（費用支付/時機/選擇） |
+| 101 | [自] 其他觸發/條件/複合 |
+| 89 | SUPP 條件紋章變體 |
+| 78 | [起] 取得射程/屬性/技能複雜變體 |
+| 78 | 轉職/等級技能（本文複雜；Level Skill X 的 X 數值資料未提供，不自動） |
+| 71 | [常] 取得射程/屬性/技能（視為紋章/屬性/卡名多數未自動） |
+| 50 | [自] 攻擊結束/回合結束複雜本文 |
+| 49 | [常] OR 條件複雜變體 |
+| 47 | [自] 他單位登場/轉職複合 |
+| 42 | [常] 其他條件/特殊常駐 |
+| 41 | [自] 擊破相關複合/條件 |
+| 37 | [常] 比例加成（每名味方/每張卡 +X，動態值未實作） |
+| 35 | [起] 破壞單位/寶玉複雜變體 |
+| 32+32 | [常] 手牌/寶玉複雜條件；[起] 持續至對手回合結束複雜變體 |
+| 25 | SUPP 忍術/幻影/抵抗紋章（支援卡登場，支援卡去向機制未實作） |
+| 其餘約 290 | 棄牌/費用值/絆種類/不可迴避/支援卡/看寶玉/寶玉操作/黑暗/英雄/飛行/橫置味方/魔道/龍族/非主人公/光環/未橫置/否定屬性/奇蹟/盜賊/其他等變體（逐項見 --dry-run） |
 
-| 數量 | 類型與原因 |
-|---|---|
-| 829 | [起] 選目標（味方/敵方/回收/登場，引擎無選目標） |
-| 299 | [常] 味方存在/數量/特定味方條件（引擎無此條件） |
-| 248 | [自] 每回合1次限制（引擎只對 [起] 強制 oncePerTurn） |
-| 228 | [自] 支付費用觸發（翻絆/棄牌/橫置；引擎觸發不付費用） |
-| 218 | SPEC/BOND/HAND/CCS 等特殊技能（組牌/絆區/手牌/轉職條件） |
-| 210 | [起] 其他（複合效果/特殊費用/條件） |
-| 192 | SUPP 條件紋章（被支援單位的紋章/顏色/名稱/屬性條件） |
-| 185 | [自] 選目標效果 |
-| 168 | [常] 不可被擊破/不可攻擊等限制（引擎無此機制） |
-| 159 | [起] 取得射程/屬性 |
-| 143 | SUPP 飛行/掩護紋章（選味方移動） |
-| 136 | SUPP 其他紋章（費用支付/時機/選擇等） |
-| 127 | SUPP 奇蹟紋章（不可必殺） |
-| 112 | SUPP 魔道/命運紋章（抽牌後選棄/放牌頂） |
-| 111 | 轉職/等級技能（括號條件，引擎無疊放/轉職狀態） |
-| 104 | [自] 其他觸發/條件/複合效果 |
-| 91 | [常] OR 屬性/條件（引擎條件只有 AND/單一屬性） |
-| 75 | [常] 受非魔道攻擊 +X（否定屬性） |
-| 74 | [自] 攻擊結束/回合結束時機（引擎無此觸發） |
-| 71 | [常] 取得射程/屬性/技能 |
-| 62 | [起] 持續至對手回合結束（turn 加成會提早清除） |
-| 55 | SUPP 英雄紋章（破寶玉數變 2） |
-| 55 | [起] 棄手牌費用（引擎自動棄首張、無選擇；含指定卡名/屬性） |
-| 49 | [常] 其他條件加成/特殊常駐 |
-| 49 | [自] 他單位登場/轉職觸發或登場複合效果 |
-| 46 | [自] 擊破相關複合/條件效果（費用、支援卡、費用值等） |
-| 40 | [起] 破壞單位/寶玉（引擎無指定破壞） |
-| 39 | [起] 不可迴避 |
-| 38 | SUPP 黑暗紋章（對手選棄手牌） |
-| 37 | [常] 比例加成（每名味方/每張卡 +X） |
-| 37 | [常] 對手登場費用條件 |
-| 36 | [常] 手牌/寶玉數量條件 |
-| 35 | [起] 僅未橫置時可用 |
-| 30 | [起] 橫置其他味方費用（引擎費用只有自身橫置） |
-| 25 | SUPP 忍術/幻影/抵抗紋章（支援卡登場） |
-| 23 | SUPP 盜賊紋章（公開牌頂並選擇處置） |
-| 23 | SUPP 神射紋章（不可迴避） |
-| 21 | [常] 絆的種類/顏色/表裏條件（引擎只有絆總張數） |
-| 20 | [常] 支援卡條件（支援卡名稱/紋章/屬性） |
-| 18 | SUPP 看寶玉紋章（資訊效果） |
-| 16 | [常] 非主人公條件（否定條件） |
-| 15 | [自] 寶玉翻面/查看/破壞 |
-| 15 | SUPP 龍族/聖血紋章（選手牌放絆） |
-| 15 | [起] 寶玉操作（翻寶玉/破寶玉等） |
-| 15 | [起] 翻指定紋章/屬性絆費用（引擎翻絆不分種類） |
-| 14 | [常] 主人公/全體味方回合限定光環 |
-| 7 | [起] 主人公加成（無指定主人公目標） |
-| 3 | 其他（文字格式特殊） |
+已知引擎/資料限制（明標）：
 
-## UI 標示與手動處理方式
-
-- 點選/懸停卡片開啟詳情：卡上有自動定義時顯示綠色「已自動執行」標籤並列出
-  已自動的技能名；完全沒有自動定義時顯示「未自動執行」標籤。
-  **部分自動的卡（717 張）不會逐技能標示**，請對照詳情中列出的已自動技能名，
-  其餘技能文字一律視為未自動、需手動處理。
-  「與 X 戰鬥時 +X」類技能有攻防兩條定義，詳情中技能名會出現兩次，屬正常。
-- [起] 效果：單位選單只列出已自動定義的 [起]；未自動的 [起] 不會出現，
-  請自行確認費用後用手動操作面板結算（翻絆、棄牌、橫置、抽牌、戰鬥力調整、
-  移動、退避、破寶玉/寶玉 +1、移至無限區）。
-- 支援技能、[常] 條件加成、選目標、回收檢索等未自動效果，戰鬥結算前
-  請先用手動操作調整戰鬥力/位置/手牌，再進行攻擊宣告；手動操作會寫入
-  對戰紀錄並在 P2P 同步，對手可核對。
-- 費用為棄手牌的原有已自動 [起]（魔法研究、諾迪翁的號令等 4 條）：
-  引擎自動棄手牌第一張，無法選牌；發動前請留意手牌順序，必要時改用手動處理。
-
-## 引擎限制（讀 js/engine.js 確認，影響自動化範圍）
-
-以下為目前引擎實作的事實，定義已依此取捨；若引擎補上對應支援，可再擴充定義：
-
-- `condition` 支援 `row`/`targetIsMC`/`minBonds`/`color`（來源單位自身顏色）/
-  `supportSide`/`targetRow`/`targetAffinity`/`targetColor`（對手單位顏色）。
-  仍不支援：被支援單位的顏色/屬性/名稱、支援者身分、對象登場費用/名稱、
-  屬性否定（非魔道）、OR 條件、場上數量、寶玉/手牌比較、轉職/等級狀態、
-  橫置狀態、攻擊力門檻、背面絆張數、場上有特定角色。
-- `oncePerTurn` 僅 activate 檢查；[自][每回合1次] 等自動觸發無次數追蹤。
-- 目標僅 self/全體/其他味方/全體敵方/被支援單位，無單體選目標、無指定主人公；
-  `aura` 僅戰鬥力、目標僅 self/allAllies/otherAllies（敵方光環不生效）、
-  條件不帶對象資訊、無回合限定。
-- 單條定義只能結算一種 `effect.type`；[起] 複合效果（抽牌＋加攻等）不寫，
-  自動觸發複合效果可拆多條定義者除外。
-- `duration:"turn"` 在自己回合結束清除：持續至對手回合結束的加成不寫。
-- 觸發效果不付費用：[自] 的 [翻絆]/[棄牌] 等可選支付費用不寫。
-- `onDestroyEnemy` 在主人公寶玉破裂時也會觸發（引擎未區分擊破與破寶玉）：
-  現有 3 條定義（騎士們的領袖、Ceaseless Challenger 重置、Unyielding Heart 翻絆）
-  在破寶玉時也會發動，與原卡「破壞敵方單位時」略有出入，引擎修正後即完全吻合。
-- `onDestroyed` 在退避（retreat）時也會觸發、`onDeploy` 在升級/轉職疊放時也會觸發；
-  現有 onDeploy 3 條為登場本回合加成，升級/轉職時同樣給加成。
-- `cost.discard` 由引擎自動棄手牌第一張、無法選擇；`cost.flipBond`/`flipBondUp`
-  由引擎依絆放置順序翻、無法指定顏色。
-- 無攻擊結束/回合結束/支援失敗/迴避/移動/他單位登場等觸發；
-  無改射程、賦予技能、不可必殺/迴避、破寶玉數變更、檢索回收等機制。
+- 寶玉表裏狀態未建模：翻寶玉/看寶玉效果未自動。
+- 「視為紋章/屬性/卡名」（treated as）未實作。
+- Level Skill X：資料無 X 數值，未自動（數字等級與轉職技能已自動，
+  轉職以「疊放 >1 且頂卡有轉職費用」近似）。
+- 絆紋章數條件只計表側絆（裏側絆不參照其卡面記述）。
+- 效果登場（deployChosen）預設前衛，UI 尚未提供列選擇。
+- 搜尋牌組 UI 列出自己牌組候選卡（友誼對局信任模型，與 P2P 卡牌身分
+  存在於客戶端記憶體的既有取捨一致）。
+- 防禦側「此單位不可迴避」常駐未自動。
 
 ## 效果定義格式（data/effects.json）
 
-key = 卡號，value = 效果定義陣列：
-
-```json
+```jsonc
 {
-  "B01-019ST": [
-    {
-      "id": "b01-019st-0",
-      "trigger": "onAttack",
-      "name_zh": "戰士的專精",
-      "name_en": "Fighter's Expertise",
-      "effect": { "type": "power", "amount": 20, "duration": "combat" }
-    },
-    {
-      "id": "b01-019st-1",
-      "trigger": "onSupportSuccess",
-      "name_zh": "攻擊紋章",
-      "name_en": "Attack Emblem",
-      "condition": { "supportSide": "attack" },
-      "target": "supportedUnit",
-      "effect": { "type": "power", "amount": 20, "duration": "combat" }
-    }
-  ]
+  "B06-059N": [{
+    "id": "b06-059n-0", "trigger": "activate",
+    "name_en": "Heal", "name_zh": "…",
+    "cost": { "tap": true, "flipBond": 2 },
+    "oncePerTurn": true, "optional": true,
+    "condition": { "minBonds": 4 },
+    "target": "chooseRetreatCard",
+    "targetFilter": { "unitNameNot": "Elise" },
+    "targetCount": 2,
+    "effect": { "type": "recoverToHand" }
+  }]
 }
 ```
 
-- `trigger`：`aura`（常駐光環）/ `onAttack` / `onDefense` / `onSupportSuccess`（支援成功，
-  定義在支援卡上）/ `activate`（[起]）/ `onDeploy`（登場時，含升級/轉職疊放）/
-  `onDestroyEnemy`（擊破敵人時）/ `onDestroyed` / `onTurnStart`
-- `condition`（皆可選）：`row`、`targetIsMC`、`minBonds`、`color`（來源單位自身顏色）、
-  `supportSide`（`"attack"`/`"defense"`，onSupportSuccess 用）、
-  `targetRow`（`"vanguard"`/`"rearguard"`）、`targetAffinity`（對象 affinities 英文值，
-  如 `"Dragon"`/`"Flying"`/`"Tome"`）、`targetColor`（對手單位顏色）。
-  activate 與 onSupportSuccess 皆會檢查 condition；注意 `color` 查來源單位、
-  `targetColor` 查對手單位，皆非被支援單位。
-- `oncePerTurn`：`true` 時 activate 每回合限用 1 次（引擎追蹤；其他 trigger 不檢查，勿用）。
-- `cost`（[起] 用）：`tap`（橫置）、`discard`（棄手牌張數）、`flipBond`（翻表側絆為裏側張數）
-- `target`：`self` / `allAllies` / `otherAllies` / `allEnemies` / `supportedUnit`（支援成功時被支援單位）
-- `effect.type`：`power`（可加 `duration:"combat"|"turn"`）/ `draw` /
-  `moveSelf` / `untapSelf` / `flipBondUp` / `addOrb` / `retreatSelf`
-- `name_zh`：技能中文名（卡表有譯名時才寫；無譯名者省略，UI 以 `name_en` 顯示）。
+- trigger：activate/aura/onAttack/onDefense/onSupportSuccess/onDeploy/
+  onDestroyEnemy/onAttackEnd/onTurnStart/onTurnEnd/onAllyDeploy/
+  onMcAttacked/onOrbDestroyed/onEnemyDestroyed/onDestroyed/spec。
+- target：self/allAllies/otherAllies/mainCharacter/namedAlly/supportedUnit/
+  deployedUnit/chooseAlly/chooseOtherAlly/chooseEnemy/chooseUnit/
+  chooseRetreatCard/chooseHandCard/chooseBondCard/chooseDeckCard
+  （targetCount 可為數字或 "any"）。
+- cost：tap、discard(+discardFilter)、flipBond(+flipBondFilter)、
+  tapAlly{count,other,affinity,symbol,unitName,deployCostMax}、tapMC、
+  sendBond、sendFaceDownBond、destroySelf、retreatSelf。
+- condition：列、回合、絆/手牌/寶玉數、味方名/屬性/紋章/費用數、絆紋章數、
+  目標屬性（含否定/OR/顏色/紋章/費用）、被支援單位條件、支援卡條件、
+  疊放張數、轉職、登場單位條件等（完整集合見 build_effects.py 的
+  SUPPORTED_* 與 engine.js conditionOk）。
+- effect：power（duration: combat/turn/opponentTurnEnd）、draw、
+  drawThenDiscard、drawThenDeckTop、opponentDiscard、moveSelf/moveTarget/
+  chooseMoveAlly/chooseMoveEnemy/moveMainCharacter、tapTarget/untapTarget/
+  untapSelf、destroyTarget、retreatTarget、recoverToHand、deckToHand、
+  handToBond、bondToHand、deployChosen、flipBondUp、flipChosenBond、
+  addOrb、range、acquireAffinity、noCritical、noEvade、noEvadeNonMC、
+  orbBreak、canAttackBackLine、immuneDestroy、cannotBeAttacked、
+  revealOpponentTopMayRetreat、revealOwnTopMayRetreat、handToBondOptional、
+  moveSupportedAtCombatEnd、deployCostEqualsOrbs、composite（多段）。
 
-## 已自動執行的泛化類型（引擎支援範圍）
+## P2P 相容性
 
-| 類型 | 說明 |
-|---|---|
-| 攻擊/防禦時戰鬥力 +X | `onAttack`/`onDefense` + `power`（`duration:"combat"`），可加 `targetIsMC`、`row`、`minBonds`、`targetAffinity`、`targetRow`、`targetColor` 條件 |
-| 常駐光環戰鬥力 +X | `aura` + `power`，目標 self / allAllies / otherAllies，計入 `unitPower` |
-| 支援成功時效果 | `onSupportSuccess`（定義在支援卡上）+ `supportSide` 分攻/防支援；攻擊/防禦紋章給被支援單位 +X |
-| [起] 費用與效果 | `activate` + `cost.flipBond`/`tap`（原有 `discard` 4 條）+ power（turn）/draw/moveSelf/untapSelf/flipBondUp，可加 `oncePerTurn` 與 `row`/`minBonds` condition |
-| 登場時效果 | `onDeploy` + `power`（turn）等（含升級/轉職疊放） |
-| 擊破敵人時效果 | `onDestroyEnemy` + `untapSelf`/`flipBondUp`/`power` 等（破寶玉時亦觸發，見引擎限制） |
-| 回合開始效果 | `onTurnStart` + `moveSelf`/`power`（自己回合開始） |
-| 其他結算類型 | `untapSelf`（重置）、`flipBondUp`（翻開絆）、`addOrb`（寶玉+1）、`retreatSelf`（自身退避）、`onDestroyed`（被擊破；退避時亦觸發）——格式支援，現有定義未用到 addOrb/retreatSelf/onDestroyed |
+`js/p2p.js` 同步整個 action 物件，新欄位（resolveChoice、targetUnitId(s)、
+targetUid(s)、discardUids、flipBondIndexes/Uids、costUnitIds、
+sendBondIndexes、manual recover/deploy）皆可 JSON 序列化，p2p.js 無需改碼。
+但待決選擇佇列由引擎確定性產生，**雙方必須使用同一版 engine + effects**
+（舊版客戶端無法結算新 action/定義），屬需同版。
 
-## 未自動執行（需手動處理或後續擴充）
+## AI 介面影響（ai.js 由另一線處理，本次未改）
 
-以下類型目前**沒有**自動定義，遇到時請用手動操作面板（數量分類見上方未自動表）：
-
-- 需要選擇目標的效果（指定 1 名敵軍/友軍移動、退避、戰鬥力增減、橫置、回收、登場等）。
-- 檢索牌組、看牌組頂、從退避區回收、從絆區回收、成長疊放等區域移動類效果。
-- 改變射程、賦予/移除技能、複製技能、變身、特殊勝利條件、寶玉破壞數/迴避/必殺限制。
-- 支援技能中改規則、選目標、抽後棄牌、被支援單位條件、增幅可選翻絆者
-  （無條件攻擊/防禦紋章已自動）。
-- 支援失敗時、絆放置時、迴避時、移動時、攻擊結束、回合結束、
-  其他味方登場/被破壞時等觸發時機；[自] 支付費用與 [每回合1次] 自動效果。
-- 費用為「橫置其他味方」「棄手牌（新定義）」「棄指定卡」「翻指定絆」「翻寶玉」
-  「將單位退避」等未列入或無法正確選擇的支付方式；[起] 僅未橫置時可用。
-- 依場上單位數/退避張數等比例計算的數值（僅支援固定值與 `minBonds` 條件）、
-  否定/OR 條件、持續至對手回合結束的加成、回合限定全體/主人公光環。
-- [特] 不能置於絆區、[絆] 絆區技能、轉職技能/等級技能的狀態條件。
+- ai.js 目前只主動發動 draw/flipBondUp/addOrb/power 且不帶目標欄位：
+  選目標型 power 會被引擎拒絕（不付費用、不卡死），AI 不會主動用
+  移動/回收/破壞等新 [起]；待決選擇由 UI 排程層代選（AI 對 AI 亦然）。
+- decideCritical/decideEvade 應檢查 pendingCombat.noCritical / noEvade /
+  noEvadeNonMC；目前 UI 與測試 harness 在被拒絕時改為不宣告。
+- X 費用卡 B22-012SR：ai.js 以 deployCost==null 排除，不會登場；
+  engine 提供 deployCostOf(state, player, card) 供 AI 線使用。
+- engine 新增匯出：legalTargetUnits、legalTargetCards、deployCostOf、
+  effectiveRange、affinitiesOf、canPayCost、costTapAllyCandidates、
+  checkSameName、conditionOk、cardMatchesFilter、unitMatchesFilter。

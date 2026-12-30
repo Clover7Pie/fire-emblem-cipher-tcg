@@ -574,6 +574,23 @@ if (realCards && Array.isArray(realDecks)) {
 /* ================= AI vs AI simulation (real decks) ================= */
 console.log('== AI vs AI simulation (real 12 decks) ==');
 const TURN_CAP = 60, STEP_CAP = 4000, SIM_GAMES = 36;
+/* 待選決策（模擬用）：棄牌用預設策略、可選發動一律發動、移動選主人公優先、其餘第一候選。 */
+function resolvePendingChoiceSim(s) {
+  const ch = s.pendingChoice;
+  if (!ch) return;
+  const p = ch.player;
+  const action = { type: 'resolveChoice', player: p };
+  if (ch.kind === 'discardHand') action.uid = E.chooseDefaultDiscard(s, p, 1, ch.candidateUids)[0];
+  else if (ch.candidateUnitIds && ch.candidateUnitIds.length) {
+    action.unitId = ch.candidateUnitIds.find(function (id) {
+      return s.units[id] && s.units[id].isMC;
+    }) || ch.candidateUnitIds[0];
+  } else if (ch.kind === 'optionalEffect') action.uid = 'activate';
+  else if (ch.candidateUids && ch.candidateUids.length) action.uid = ch.candidateUids[0];
+  else action.uid = null;
+  const r = E.dispatch(s, action);
+  if (!r.ok && ch.optional) E.dispatch(s, { type: 'resolveChoice', player: p, uid: null });
+}
 function simulate(seed, d0, d1) {
   const s = E.createGame({
     cards: realCards, decks: [realDecks[d0], realDecks[d1]], effects: realEffects,
@@ -583,17 +600,28 @@ function simulate(seed, d0, d1) {
   E.dispatch(s, { type: 'mulligan', player: 1, doIt: AI.decideMulligan(s, 1) });
   let steps = 0;
   while (s.phase !== 'ended' && steps++ < STEP_CAP && s.turn <= TURN_CAP) {
+    if (s.pendingChoice) { resolvePendingChoiceSim(s); continue; }
     if (s.pendingCombat) {
       const c = s.pendingCombat;
-      if (c.stage === 'critical') E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
-      else E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+      if (c.stage === 'critical') {
+        const r = E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
+        if (!r.ok) E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: null });
+      } else {
+        const r = E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+        if (!r.ok) E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: null });
+      }
       continue;
     }
     AI.takeTurn(s, s.active, function (a) {
       const r = E.dispatch(s, a);
       let guard = 0;
-      while (s.pendingCombat && s.pendingCombat.stage === 'evade' && guard++ < 5) {
-        E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+      while (guard++ < 20 && (s.pendingChoice ||
+             (s.pendingCombat && s.pendingCombat.stage === 'evade'))) {
+        if (s.pendingChoice) resolvePendingChoiceSim(s);
+        else {
+          const r2 = E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+          if (!r2.ok && s.pendingCombat) E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: null });
+        }
       }
       return r;
     });
@@ -844,17 +872,28 @@ section('custom deck AI simulation', function () {
       E.dispatch(s, { type: 'mulligan', player: 1, doIt: AI.decideMulligan(s, 1) });
       let steps = 0;
       while (s.phase !== 'ended' && steps++ < STEP_CAP && s.turn <= TURN_CAP) {
+        if (s.pendingChoice) { resolvePendingChoiceSim(s); continue; }
         if (s.pendingCombat) {
           const c = s.pendingCombat;
-          if (c.stage === 'critical') E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
-          else E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+          if (c.stage === 'critical') {
+            const r = E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
+            if (!r.ok) E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: null });
+          } else {
+            const r = E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+            if (!r.ok) E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: null });
+          }
           continue;
         }
         AI.takeTurn(s, s.active, function (a) {
           const r = E.dispatch(s, a);
           let g = 0;
-          while (s.pendingCombat && s.pendingCombat.stage === 'evade' && g++ < 5) {
-            E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+          while (g++ < 20 && (s.pendingChoice ||
+                 (s.pendingCombat && s.pendingCombat.stage === 'evade'))) {
+            if (s.pendingChoice) resolvePendingChoiceSim(s);
+            else {
+          const r2 = E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+          if (!r2.ok && s.pendingCombat) E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: null });
+        }
           }
           return r;
         });
@@ -1170,6 +1209,376 @@ section('manual breakOrb at 0 orbs does not defeat; retreating MC does', functio
   t('MC retreated off battlefield -> defeat, stack in retreat',
     s.phase === 'ended' && s.winner === 1 && !mcOf(s, 0) &&
     mc.stack.every(function (uid) { return s.players[0].retreat.includes(uid); }));
+});
+
+
+/* ================= [第三階段] 效果自動化擴充專測 ================= */
+console.log('== effects phase 3 ==');
+
+function gameWithEffects(effects, seed) {
+  const s = E.createGame({ cards: fixtureCards, decks: [fixtureDeckA, fixtureDeckB],
+    effects, seed: seed || 71, firstPlayer: 0, names: ['A', 'B'] });
+  skipMulligan(s);
+  s.turn = 2;
+  return s;
+}
+function toAction(s, p, deploys) {
+  // deploys: [[code,row],...] from hand (caller setHand first); bonds pre-added by caller
+  E.dispatch(s, { type: 'placeBond', player: p, uid: null });
+  (deploys || []).forEach(function (d) {
+    const r = E.dispatch(s, { type: 'deploy', player: p, uid: uidInHand(s, p, d[0]), row: d[1] || 'vanguard' });
+    if (!r.ok) throw new Error('deploy failed ' + d[0] + ': ' + r.error);
+  });
+  E.dispatch(s, { type: 'endDeploy', player: p });
+}
+
+section('ACT choose target: move ally / power enemy, invalid & unspecified rejected unpaid', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p3-move', trigger: 'activate', cost: { tap: true }, name_en: 'Move Ally',
+        target: 'chooseOtherAlly', effect: { type: 'moveTarget' } },
+      { id: 'p3-debuff', trigger: 'activate', cost: { flipBond: 1 }, name_en: 'Debuff',
+        target: 'chooseEnemy', effect: { type: 'power', amount: -20, duration: 'turn' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 71);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-HERO', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-ACT'], ['FX-A-HERO']]);
+  const act = unitByName(s, 0, 'Activator'), hero = unitByName(s, 0, 'Hero');
+  const noTarget = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0 });
+  t('ACT choose: unspecified target rejected, cost unpaid', !noTarget.ok && act.tapped === false);
+  const badTarget = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0, targetUnitId: act.id });
+  t('ACT chooseOtherAlly: self is not a legal target', !badTarget.ok && act.tapped === false && hero.row === 'vanguard');
+  const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0, targetUnitId: hero.id });
+  t('ACT choose ally move: hero moves, source taps (cost)', r.ok && hero.row === 'rearguard' && act.tapped === true, r.error);
+  const enemyMc = mcOf(s, 1);
+  const r2 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 1, targetUnitId: enemyMc.id });
+  t('ACT choose enemy -20 until turn end', r2.ok && E.unitPower(s, enemyMc) === 20, r.error);
+});
+
+section('ACT recover / search / hand-to-bond / destroy / tap-ally & filtered costs', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p3-heal', trigger: 'activate', cost: { tap: true, flipBond: 2 }, name_en: 'Heal',
+        target: 'chooseRetreatCard', targetFilter: { unitNameNot: 'Activator' },
+        effect: { type: 'recoverToHand' } },
+      { id: 'p3-search', trigger: 'activate', cost: { flipBond: 1 }, name_en: 'Search',
+        target: 'chooseDeckCard', targetFilter: { unitName: 'Hero' },
+        effect: { type: 'deckToHand' } },
+      { id: 'p3-bond', trigger: 'activate', oncePerTurn: true, name_en: 'Bond',
+        target: 'chooseHandCard', effect: { type: 'handToBond' } },
+      { id: 'p3-kill', trigger: 'activate', cost: { tapAlly: { count: 1, other: true } },
+        name_en: 'Kill', target: 'chooseEnemy', targetFilter: { notMC: true, deployCostMax: 2 },
+        effect: { type: 'destroyTarget' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 72);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-HERO', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 5);
+  toAction(s, 0, [['FX-A-ACT'], ['FX-A-HERO']]);
+  const act = unitByName(s, 0, 'Activator'), hero = unitByName(s, 0, 'Hero');
+  // seed retreat with a Supporter and an Activator (filtered out)
+  const supUid = takeUid(s, 0, 'FX-A-SUP'); s.players[0].retreat.push(supUid);
+  const actUid = takeUid(s, 0, 'FX-A-ACT'); s.players[0].retreat.push(actUid);
+  t('recover: filtered-out card rejected', !E.dispatch(s,
+    { type: 'activate', player: 0, unitId: act.id, effectIndex: 0, targetUid: actUid }).ok);
+  const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0, targetUid: supUid });
+  t('recover: chosen retreat card to hand, costs paid',
+    r.ok && s.players[0].hand.includes(supUid) && act.tapped &&
+    s.players[0].bonds.filter(function (b) { return !b.faceUp; }).length === 2, r.error);
+  const heroInDeck = s.players[0].deck.find(function (u) { return s.instances[u] === 'FX-A-HERO'; });
+  const r2 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 1, targetUid: heroInDeck });
+  t('search: chosen deck card to hand', r2.ok && s.players[0].hand.includes(heroInDeck), r2.error);
+  const bondBefore = s.players[0].bonds.length;
+  const handUid = s.players[0].hand[0];
+  const r3 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 2, targetUid: handUid });
+  t('hand-to-bond: chosen hand card becomes face-up bond',
+    r3.ok && s.players[0].bonds.length === bondBefore + 1 &&
+    s.players[0].bonds[s.players[0].bonds.length - 1].uid === handUid, r3.error);
+  // enemy non-MC unit to destroy
+  const enemyUid = takeUid(s, 1, 'FX-B-HERO');
+  s.players[1].retreat.push(enemyUid);
+  E.dispatch(s, { type: 'manual', player: 1, kind: 'deployFromRetreat', uid: enemyUid, row: 'vanguard' });
+  const enemy = unitByName(s, 1, 'Bravo');
+  const r4 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 3,
+    targetUnitId: enemy.id, costUnitIds: [hero.id] });
+  t('destroy chosen enemy + tap-ally cost paid',
+    r4.ok && !unitByName(s, 1, 'Bravo') && hero.tapped === true &&
+    s.players[1].retreat.includes(enemyUid), r4.error);
+});
+
+section('SUPP emblems: miracle / marksman / hero orb-break / flying / mage / dark', function () {
+  function combatGame(suppCode, suppDef, seed) {
+    const fx = {}; fx[suppCode] = [suppDef];
+    const s = gameWithEffects(fx, seed);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    return s;
+  }
+  { // miracle: defender support prevents critical
+    const s = combatGame('FX-B-SUP',
+      { id: 'p3-miracle', trigger: 'onSupportSuccess', name_en: 'Miracle',
+        condition: { supportSide: 'defense' }, effect: { type: 'noCritical' } }, 73);
+    setHand(s, 0, ['FX-A-MC', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-FILLER']);
+    putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-SUP');
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    const dupe = uidInHand(s, 0, 'FX-A-MC');
+    const r = E.dispatch(s, { type: 'critical', player: 0, uid: dupe });
+    t('miracle emblem: critical rejected, card kept', !r.ok && s.players[0].hand.includes(dupe));
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+  { // hero: orb break 2, and insufficient orbs all break, MC stays
+    const s = combatGame('FX-A-SUP',
+      { id: 'p3-hero', trigger: 'onSupportSuccess', name_en: 'Hero Emblem',
+        condition: { supportSide: 'attack' }, effect: { type: 'orbBreak', amount: 2 } }, 74);
+    putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC'); // def support fails
+    s.players[1].orbs = s.players[1].orbs.slice(0, 1); // only 1 orb
+    const handBefore = s.players[1].hand.length;
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+    t('hero emblem multi-orb: 1 orb all breaks, MC stays, no defeat',
+      s.players[1].orbs.length === 0 && !!mcOf(s, 1) && s.phase !== 'ended' &&
+      s.players[1].hand.length === handBefore + 1);
+  }
+  { // flying: pending optional move, cancel allowed; mage: mandatory discard
+    const fx = {
+      'FX-A-SUP': [{ id: 'p3-fly', trigger: 'onSupportSuccess', name_en: 'Flying',
+        condition: { supportSide: 'attack' },
+        effect: { type: 'chooseMoveAlly', excludeSupported: true } }],
+      'FX-A-SAGE': [{ id: 'p3-mage', trigger: 'onSupportSuccess', name_en: 'Mage',
+        condition: { supportSide: 'attack' },
+        effect: { type: 'drawThenDiscard', amount: 1, discard: 1 } }],
+    };
+    const s = gameWithEffects(fx, 75);
+    setHand(s, 0, ['FX-A-HERO', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-ARCH']);
+    addBonds(s, 0, 'FX-A-FILLER', 3);
+    toAction(s, 0, [['FX-A-HERO']]);
+    putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC');
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    t('flying emblem: pending optional choice blocks critical',
+      !!s.pendingChoice && s.pendingChoice.optional === true &&
+      !E.dispatch(s, { type: 'critical', player: 0, uid: null }).ok);
+    const hero = unitByName(s, 0, 'Hero');
+    const r = E.dispatch(s, { type: 'resolveChoice', player: 0, unitId: hero.id });
+    t('flying emblem: chosen ally moves', r.ok && hero.row === 'rearguard' && !s.pendingChoice);
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+    // mage on next attack (hero attacks from rearguard? range1 cannot; use MC again next turn)
+    E.dispatch(s, { type: 'endTurn', player: 0 });
+    E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 1 });
+    E.dispatch(s, { type: 'endTurn', player: 1 });
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    putOnTop(s, 0, 'FX-A-SAGE'); putOnTop(s, 1, 'FX-B-MC');
+    const handBefore = s.players[0].hand.length;
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    t('mage emblem: drew 1, mandatory discard pending (cannot cancel)',
+      s.players[0].hand.length === handBefore + 1 && !!s.pendingChoice &&
+      s.pendingChoice.optional === false &&
+      !E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null }).ok);
+    const discardUid = s.players[0].hand[0];
+    E.dispatch(s, { type: 'resolveChoice', player: 0, uid: discardUid });
+    t('mage emblem: chosen discard to retreat',
+      s.players[0].retreat.includes(discardUid) && !s.pendingChoice);
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+});
+
+section('CONT conditions: non-Tome / OR affinity / Armor / ally name / support name', function () {
+  const fx = {
+    'FX-A-HERO': [
+      { id: 'p3-armor', trigger: 'onDefense', name_en: 'Armor Expertise',
+        condition: { targetAffinityNot: 'Tome' },
+        effect: { type: 'power', amount: 20, duration: 'combat' } },
+      { id: 'p3-ally', trigger: 'aura', name_en: 'Ally Aura', target: 'self',
+        condition: { allyUnitNameAny: ['Alpha'] },
+        effect: { type: 'power', amount: 10 } },
+    ],
+  };
+  const s = gameWithEffects(fx, 76);
+  setHand(s, 0, ['FX-A-HERO', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-ARCH']);
+  addBonds(s, 0, 'FX-A-FILLER', 3);
+  toAction(s, 0, [['FX-A-HERO']]);
+  const hero = unitByName(s, 0, 'Hero');
+  t('ally-name aura: +10 while Alpha (MC) on field', E.unitPower(s, hero) === 60);
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 1 });
+  putOnTop(s, 1, 'FX-B-SUP'); putOnTop(s, 0, 'FX-A-MC'); // hero support fails (Alpha != Hero? support card Alpha, unit Hero: succeeds +20)
+  E.dispatch(s, { type: 'attack', player: 1, attackerId: mcOf(s, 1).id, targetId: hero.id });
+  t('non-Tome attacker: defender +20 combat (50+10 aura+20 supp+20 = 100)',
+    E.combatPower(s, 'def') === 100, String(E.combatPower(s, 'def')));
+  E.dispatch(s, { type: 'critical', player: 1, uid: null });
+  E.dispatch(s, { type: 'evade', player: 0, uid: null });
+});
+
+section('AUTO once-per-turn / optional cost / attack-end / ally-deploy', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p3-canto', trigger: 'onAttackEnd', optional: true, name_en: 'Canto',
+        target: 'chooseAlly', effect: { type: 'moveTarget' } },
+      { id: 'p3-once', trigger: 'onAllyDeploy', oncePerTurn: true, name_en: 'Once',
+        effect: { type: 'draw', amount: 1 } },
+    ],
+    'FX-A-DEPLOY': [
+      { id: 'p3-opt', trigger: 'onDeploy', optional: true, cost: { flipBond: 1 },
+        name_en: 'Optional Draw', effect: { type: 'draw', amount: 1 } },
+    ],
+  };
+  const s = gameWithEffects(fx, 77);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-DEPLOY', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-SUP', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 6);
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-ACT'), row: 'vanguard' });
+  const handBefore = s.players[0].hand.length;
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-CHEAP1'), row: 'vanguard' });
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-CHEAP2'), row: 'vanguard' });
+  t('AUTO once-per-turn ally-deploy: drew only once for two deploys',
+    s.players[0].hand.length === handBefore - 1, String(s.players[0].hand.length));
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-DEPLOY'), row: 'vanguard' });
+  t('AUTO optional cost: pending choice, decline pays nothing',
+    !!s.pendingChoice && s.pendingChoice.kind === 'optionalEffect');
+  const bondsBefore = s.players[0].bonds.filter(function (b) { return b.faceUp; }).length;
+  E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+  t('optional declined: no bond flipped',
+    s.players[0].bonds.filter(function (b) { return b.faceUp; }).length === bondsBefore);
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  const act = unitByName(s, 0, 'Activator');
+  putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC');
+  E.dispatch(s, { type: 'attack', player: 0, attackerId: act.id, targetId: mcOf(s, 1).id });
+  E.dispatch(s, { type: 'critical', player: 0, uid: null });
+  E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  t('attack-end optional move pending after combat', !!s.pendingChoice);
+  E.dispatch(s, { type: 'resolveChoice', player: 0, unitId: act.id });
+  t('attack-end: chosen ally (self) moves', act.row === 'rearguard');
+});
+
+section('duration opponentTurnEnd / range acquire / back-line attack', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p3-long', trigger: 'activate', cost: { flipBond: 1 }, name_en: 'Long',
+        effect: { type: 'power', amount: 20, duration: 'opponentTurnEnd' } },
+      { id: 'p3-range', trigger: 'activate', cost: { flipBond: 1 }, name_en: 'Range',
+        effect: { type: 'range', range: '1-2', duration: 'turn' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 78);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-HERO']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-ACT']]);
+  const act = unitByName(s, 0, 'Activator');
+  E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0 });
+  E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 1 });
+  t('range acquired 1-2 this turn', E.effectiveRange(s, act) === '1-2');
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  t('opponentTurnEnd power persists into opponent turn, range expired',
+    E.unitPower(s, act) === 60 && E.effectiveRange(s, act) === '1');
+  E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 1 });
+  E.dispatch(s, { type: 'endTurn', player: 1 });
+  t('opponentTurnEnd power expires at opponent turn end', E.unitPower(s, act) === 40);
+});
+
+section('same-name 9.2 / X-cost orbs / critical hand-size exception / orb onDestroy distinction', function () {
+  { // same-name via manual deploy from retreat: choose keep
+    const s = gameWithEffects({}, 79);
+    setHand(s, 0, ['FX-A-HERO', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-ARCH']);
+    addBonds(s, 0, 'FX-A-FILLER', 3);
+    toAction(s, 0, [['FX-A-HERO']]);
+    const hero2 = takeUid(s, 0, 'FX-A-HERO'); s.players[0].retreat.push(hero2);
+    E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromRetreat', uid: hero2, row: 'rearguard' });
+    t('same-name 9.2: pending keep choice (mandatory)',
+      !!s.pendingChoice && s.pendingChoice.kind === 'keepUnit' && s.pendingChoice.optional === false);
+    const heroes = E.unitsOf(s, 0).filter(function (u) { return E.unitName(s, u) === 'Hero'; });
+    E.dispatch(s, { type: 'resolveChoice', player: 0, unitId: heroes[1].id });
+    t('same-name: kept chosen, other stack to retreat',
+      E.unitsOf(s, 0).filter(function (u) { return E.unitName(s, u) === 'Hero'; }).length === 1 &&
+      E.unitsOf(s, 0).find(function (u) { return E.unitName(s, u) === 'Hero'; }).row === 'rearguard');
+  }
+  { // X cost = orbs (spec def on fixture card)
+    const cards2 = Object.assign({}, fixtureCards, {
+      'FX-X': mk('FX-X', 'XPrince', { deployCost: null, deployCostRaw: 'X', attack: 70 }),
+    });
+    const deckX = deckDef('FX-XD', 'FX-A-MC', [['FX-A-MC', 4], ['FX-X', 4], ['FX-A-FILLER', 42]]);
+    const s = E.createGame({ cards: cards2, decks: [deckX, fixtureDeckB],
+      effects: { 'FX-X': [{ id: 'p3-spec', trigger: 'spec', name_en: 'Gateway',
+        effect: { type: 'deployCostEqualsOrbs' } }] },
+      seed: 80, firstPlayer: 0, names: ['A', 'B'] });
+    skipMulligan(s); // orbs 5
+    setHand(s, 0, ['FX-X', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-MC', 'FX-A-FILLER']);
+    addBonds(s, 0, 'FX-A-FILLER', 4);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    const r = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-X'), row: 'vanguard' });
+    t('X cost: 5 orbs -> cost 5 > 4 bonds rejected', !r.ok);
+    s.players[0].orbs = s.players[0].orbs.slice(0, 3);
+    const r2 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-X'), row: 'vanguard' });
+    t('X cost: 3 orbs -> cost 3 deployable', r2.ok && s.deployedCost === 3, r2.error);
+  }
+  { // critical hand-size exception: aura +20 if hand <=3; discard crosses threshold
+    const fx = { 'FX-A-MC': [{ id: 'p3-hand', trigger: 'aura', target: 'self',
+      name_en: 'Hand Aura', condition: { handMax: 3 },
+      effect: { type: 'power', amount: 20 } }] };
+    const s = gameWithEffects(fx, 81);
+    setHand(s, 0, ['FX-A-MC', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-FILLER']);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC');
+    // hand 4 -> no aura; combat 40+20=60. Discard for critical -> hand 3 -> aura +20,
+    // snapshot = post-discard power 80, total 160 (18.4.1.2.1.1.1).
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    t('hand aura off at 4 cards (combat 60)', E.combatPower(s, 'atk') === 60);
+    E.dispatch(s, { type: 'critical', player: 0, uid: uidInHand(s, 0, 'FX-A-MC') });
+    t('critical snapshot uses post-discard hand size (bonus 80, total 160)',
+      s.pendingCombat.criticalBonus === 80 && E.combatPower(s, 'atk') === 160,
+      s.pendingCombat.criticalBonus + '/' + E.combatPower(s, 'atk'));
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+  { // onDestroyEnemy generic does not fire on orb break; MC-specific does
+    const fx = { 'FX-A-MC': [
+      { id: 'p3-gen', trigger: 'onDestroyEnemy', name_en: 'Generic',
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'p3-mc', trigger: 'onDestroyEnemy', name_en: 'MC Hunter',
+        condition: { targetIsMC: true }, effect: { type: 'draw', amount: 1 } },
+    ] };
+    const s = gameWithEffects(fx, 82);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC');
+    const handBefore = s.players[0].hand.length;
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+    t('orb break: only MC-specific onDestroyEnemy fires (drew 1, not 2)',
+      s.players[0].hand.length === handBefore + 1 && s.players[1].orbs.length === 4);
+  }
+});
+
+section('real effects data: phase-3 definitions present for known cards', function () {
+  if (!realEffects) { t('real effects loaded', false); return; }
+  const heal = (realEffects['B06-059N'] || []).find(function (d) { return d.effect.type === 'recoverToHand'; });
+  t('real Heal (B06-059N) recover choose-retreat automated',
+    !!heal && heal.target === 'chooseRetreatCard' && heal.targetFilter.unitNameNot === 'Elise');
+  const dance = Object.values(realEffects).flat().filter(function (d) {
+    return d.targetFilter && d.targetFilter.attackedThisTurn; });
+  t('real Dance untap-attacked-ally definitions exist', dance.length >= 6, String(dance.length));
+  const miracle = Object.values(realEffects).flat().filter(function (d) {
+    return d.effect.type === 'noCritical'; });
+  t('miracle emblem definitions >= 100', miracle.length >= 100, String(miracle.length));
+  const flying = Object.values(realEffects).flat().filter(function (d) {
+    return d.effect.type === 'chooseMoveAlly'; });
+  t('flying emblem definitions >= 100', flying.length >= 100, String(flying.length));
+  const xSpec = (realEffects['B22-012SR'] || []).find(function (d) {
+    return d.effect.type === 'deployCostEqualsOrbs'; });
+  t('B22-012SR Gateway X-cost spec automated', !!xSpec);
+  const armor = Object.values(realEffects).flat().filter(function (d) {
+    return d.condition && d.condition.targetAffinity === 'Armor'; });
+  t('Armored targetAffinity=Armor definitions exist (Armour unified)', armor.length >= 3,
+    String(armor.length));
 });
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
