@@ -111,3 +111,9 @@ textarea{background:var(--panel2);color:var(--text);border:1px solid var(--borde
 @media (max-width:1100px){.builderGrid{grid-template-columns:1fr}.builderPool,.builderDeck{max-height:380px}#builderDetail{position:static}}
 .choiceCand{display:inline-flex;gap:.3rem;align-items:center;margin:.15rem .3rem .15rem 0;vertical-align:top}
 .choiceCand .card.mini{flex:none}
+
+/* ---- 手動操作面板分組（phase4-B） ---- */
+.manualGroup{width:100%;font-weight:800;color:var(--accent);font-size:.85rem;margin-top:.45rem;border-top:1px solid var(--border);padding-top:.4rem}
+.manualGroup:first-child{margin-top:0;border-top:none;padding-top:0}
+.manualHint{width:100%}
+#manualPanel .hint{margin:.15rem 0}

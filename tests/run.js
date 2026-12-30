@@ -120,6 +120,45 @@ function unitByName(s, p, name) {
 }
 function mcOf(s, p) { return E.unitsOf(s, p).find(function (u) { return u.isMC; }); }
 
+section('phase4 integration: manual kinds added for panel gaps', function () {
+  const s = newFixtureGame(403); skipMulligan(s);
+  setHand(s, 0, ['FX-A-SUP', 'FX-A-ARCH', 'FX-A-SAGE', 'FX-A-FILLER', 'FX-A-CHEAP1', 'FX-A-CHEAP2']);
+  addBonds(s, 0, 'FX-A-FILLER', 2);
+  function manual(kind, extra, label) {
+    const before = s.log.length;
+    const r = E.dispatch(s, Object.assign(
+      { type: 'manual', player: 0, kind, sourceCode: 'FX-A-MC' }, extra || {}));
+    t('phase4-int manual ' + label + ' ok + logged with source',
+      r.ok && s.log.length > before &&
+      s.log.slice(before).some(function (e) { return e.source === 'FX-A-MC'; }), r.error);
+    return r;
+  }
+  manual('bondToRetreat', { index: s.players[0].bonds.length - 1 }, 'bondToRetreat');
+  manual('deployFromHand', { uid: uidInHand(s, 0, 'FX-A-ARCH'), row: 'rearguard' }, 'deployFromHand rearguard');
+  const arch = unitByName(s, 0, 'Archer');
+  t('phase4-int deployFromHand row', !!arch && arch.row === 'rearguard');
+  manual('toInfinite', { uid: uidInHand(s, 0, 'FX-A-SAGE') }, 'toInfinite');
+  const infUid = s.players[0].infinite[s.players[0].infinite.length - 1];
+  manual('infiniteToHand', { uid: infUid }, 'infiniteToHand');
+  manual('toInfinite', { uid: uidInHand(s, 0, 'FX-A-SAGE') }, 'toInfinite again');
+  manual('deployFromInfinite', { uid: s.players[0].infinite[s.players[0].infinite.length - 1], row: 'vanguard' }, 'deployFromInfinite');
+  manual('handToDeck', { uid: uidInHand(s, 0, 'FX-A-SUP'), position: 'top' }, 'handToDeck top');
+  t('phase4-int handToDeck top is deck top',
+    s.instances[s.players[0].deck[s.players[0].deck.length - 1]] === 'FX-A-SUP');
+  manual('deckTopToRetreat', null, 'deckTopToRetreat');
+  manual('handToDeck', { uid: uidInHand(s, 0, 'FX-A-FILLER'), position: 'bottom' }, 'handToDeck bottom');
+  t('phase4-int handToDeck bottom is deck bottom',
+    s.instances[s.players[0].deck[0]] === 'FX-A-FILLER');
+  manual('destroyUnit', { unitId: arch.id }, 'destroyUnit');
+  t('phase4-int destroyUnit removes unit', !s.units[arch.id]);
+  const orbs0 = s.players[1].orbs.length;
+  const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'destroyUnit',
+    unitId: mcOf(s, 1).id, sourceCode: 'FX-A-MC' });
+  t('phase4-int destroyUnit on MC breaks orb, MC stays',
+    r.ok && s.players[1].orbs.length === orbs0 - 1 && !!s.units[mcOf(s, 1).id], r.error);
+});
+
+
 console.log('== unit tests (fixture data) ==');
 
 section('setup + mulligan', function () {
@@ -1579,6 +1618,306 @@ section('real effects data: phase-3 definitions present for known cards', functi
     return d.condition && d.condition.targetAffinity === 'Armor'; });
   t('Armored targetAffinity=Armor definitions exist (Armour unified)', armor.length >= 3,
     String(armor.length));
+});
+
+
+/* ================= phase4-B: UI scheduling (AI.decideChoice) + manual panel =================
+   ui.js itself needs a browser DOM, so this mirrors its scheduling logic
+   (aiResolveChoice = AI.decideChoice + no-stuck safety net) in Node and
+   verifies spectate games finish; manual kinds are exercised through the
+   engine dispatch the panel buttons send, asserting each writes a log row. */
+section('phase4-B: decideChoice scheduling + manual actions', function () {
+  // decideChoice contract: null when nothing pending / wrong player.
+  const s0 = newFixtureGame(401); skipMulligan(s0);
+  t('phase4-B decideChoice null with no pendingChoice', AI.decideChoice(s0, 0) === null);
+
+  // Spectate scheduling mirror (ui.js scheduleAi aivsai branch).
+  function uiResolveChoice(s) {
+    const ch = s.pendingChoice; if (!ch) return false;
+    const p = ch.player, beforeId = ch.id;
+    let action = null;
+    try { action = AI.decideChoice(s, p); } catch (e) { action = null; }
+    if (action && E.dispatch(s, action).ok) return true;
+    if (ch.optional) return E.dispatch(s, { type: 'resolveChoice', player: p, uid: null }).ok;
+    const fb = [];
+    (ch.candidateUnitIds || []).forEach(function (id) { fb.push({ type: 'resolveChoice', player: p, unitId: id }); });
+    (ch.candidateUids || []).forEach(function (uid) { fb.push({ type: 'resolveChoice', player: p, uid }); });
+    if (ch.kind === 'discardHand') {
+      const uid = E.chooseDefaultDiscard(s, p, 1, ch.candidateUids)[0];
+      if (uid) fb.push({ type: 'resolveChoice', player: p, uid });
+    }
+    for (const f of fb) {
+      if (E.dispatch(s, f).ok) return true;
+      if (!s.pendingChoice || s.pendingChoice.id !== beforeId) return true;
+    }
+    return false;
+  }
+  if (realCards && Array.isArray(realDecks) && realDecks.length === 12) {
+    let ended = 0, stuck = 0;
+    for (let i = 0; i < 4; i++) {
+      const s = E.createGame({ cards: realCards, decks: [realDecks[i], realDecks[(i + 5) % 12]],
+        effects: realEffects, seed: 7000 + i * 131, firstPlayer: 0, names: ['AI-1', 'AI-2'] });
+      let ticks = 0;
+      while (s.phase !== 'ended' && ticks++ < 3000 && s.turn <= 60) {
+        if (s.pendingChoice) { if (!uiResolveChoice(s)) { stuck++; break; } }
+        else if (s.phase === 'mulligan') {
+          const p = !s.mulliganDone[s.firstPlayer] ? s.firstPlayer : 1 - s.firstPlayer;
+          E.dispatch(s, { type: 'mulligan', player: p, doIt: AI.decideMulligan(s, p) });
+        } else if (s.pendingCombat) {
+          const c = s.pendingCombat;
+          if (c.stage === 'critical') {
+            const r = E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
+            if (!r.ok) E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: null });
+          } else {
+            const r = E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+            if (!r.ok) E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: null });
+          }
+        } else {
+          AI.takeTurn(s, s.active, function (a) {
+            const r = E.dispatch(s, a); let g = 0;
+            while (g++ < 20 && (s.pendingChoice ||
+                   (s.pendingCombat && s.pendingCombat.stage === 'evade'))) {
+              if (s.pendingChoice) { if (!uiResolveChoice(s)) break; }
+              else {
+                const er = E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer,
+                  uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+                if (!er.ok && s.pendingCombat)
+                  E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: null });
+              }
+            }
+            return r;
+          });
+        }
+      }
+      if (s.phase === 'ended') ended++;
+    }
+    t('phase4-B spectate via decideChoice: 4/4 games end, none stuck',
+      ended === 4 && stuck === 0, 'ended=' + ended + ' stuck=' + stuck);
+  }
+
+  // Manual panel actions: every engine manual kind the panel exposes.
+  const s = newFixtureGame(402); skipMulligan(s); // orbs 5, hand 6, bond phase
+  setHand(s, 0, ['FX-A-SUP', 'FX-A-ARCH', 'FX-A-SAGE', 'FX-A-FILLER', 'FX-A-CHEAP1', 'FX-A-CHEAP2']);
+  addBonds(s, 0, 'FX-A-FILLER', 2);
+  function manual(player, kind, extra, label) {
+    const before = s.log.length;
+    const r = E.dispatch(s, Object.assign(
+      { type: 'manual', player, kind, sourceCode: 'FX-A-MC' }, extra || {}));
+    t('phase4-B manual ' + label + ' ok + logged', r.ok && s.log.length > before, r.error);
+    return r;
+  }
+  const hand0 = s.players[0].hand.length;
+  manual(0, 'draw', { amount: 2 }, 'draw x2');
+  t('phase4-B manual draw amount=2', s.players[0].hand.length === hand0 + 2);
+  manual(1, 'draw', { amount: 1 }, 'opponent draw');
+  manual(0, 'discard', { uid: uidInHand(s, 0, 'FX-A-SUP') }, 'discard');
+  t('phase4-B manual discard log has source card',
+    s.log[s.log.length - 1].source === 'FX-A-SUP');
+  manual(0, 'handToBond', { uid: uidInHand(s, 0, 'FX-A-ARCH') }, 'handToBond');
+  manual(0, 'toInfinite', { uid: uidInHand(s, 0, 'FX-A-SAGE') }, 'toInfinite');
+  const mc = mcOf(s, 0), row0 = mc.row;
+  manual(0, 'adjustPower', { unitId: mc.id, amount: 20 }, 'adjustPower +20');
+  t('phase4-B manual adjustPower cumulative', mc.manualPower === 20 &&
+    s.log[s.log.length - 1].source === 'FX-A-MC');
+  manual(0, 'adjustPower', { unitId: mc.id, amount: -mc.manualPower }, 'adjustPower clear');
+  t('phase4-B manual adjustPower cleared', mc.manualPower === 0);
+  manual(0, 'moveUnit', { unitId: mc.id }, 'moveUnit');
+  t('phase4-B manual moveUnit flips row', mc.row !== row0);
+  manual(0, 'tap', { unitId: mc.id }, 'tap');
+  manual(0, 'untap', { unitId: mc.id }, 'untap');
+  t('phase4-B manual tap/untap', mc.tapped === false);
+  const bondIdx = s.players[0].bonds.length - 1;
+  manual(0, 'flipBond', { index: bondIdx }, 'flipBond');
+  manual(0, 'bondToHand', { index: bondIdx }, 'bondToHand');
+  const orbs0 = s.players[0].orbs.length;
+  manual(0, 'breakOrb', null, 'breakOrb');
+  manual(0, 'addOrb', null, 'addOrb');
+  t('phase4-B manual orb break/add round trip', s.players[0].orbs.length === orbs0);
+  manual(1, 'breakOrb', null, 'opponent breakOrb');
+  manual(1, 'addOrb', null, 'opponent addOrb');
+  const retreatUid = s.players[0].retreat.find(function (u) { return s.instances[u] === 'FX-A-SUP'; });
+  manual(0, 'recover', { uid: retreatUid }, 'recover');
+  manual(0, 'discard', { uid: uidInHand(s, 0, 'FX-A-SUP') }, 'discard again');
+  manual(0, 'deployFromRetreat', { uid: retreatUid, row: 'rearguard' }, 'deployFromRetreat rearguard');
+  const deployed = E.unitsOf(s, 0).find(function (u) { return E.unitName(s, u) === 'Supporter'; });
+  t('phase4-B manual deployFromRetreat to rearguard', !!deployed && deployed.row === 'rearguard');
+  manual(0, 'retreatUnit', { unitId: deployed.id }, 'retreatUnit');
+  t('phase4-B manual retreatUnit removes unit', !s.units[deployed.id]);
+});
+
+
+/* ================= [第四階段 A] 效果自動化擴充專測 (phase4-A) ================= */
+console.log('== effects phase4-A ==');
+
+section('phase4-A orbs: flip cost / flip effect / face-up condition', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p4-flipcost', trigger: 'activate', cost: { flipOrbUp: 1 },
+        name_en: 'Flip Orb Cost', effect: { type: 'draw', amount: 1 } },
+      { id: 'p4-flipeff', trigger: 'activate', name_en: 'Flip Orb',
+        target: 'chooseOrbCard', targetFilter: { faceUp: true },
+        effect: { type: 'flipOrb', to: 'down' } },
+      { id: 'p4-look', trigger: 'activate', name_en: 'Look Orb',
+        target: 'chooseOrbCard', effect: { type: 'lookAtOrb' } },
+    ],
+    'FX-A-AURA': [
+      { id: 'p4-orbaura', trigger: 'aura', target: 'self', name_en: 'Orb Aura',
+        condition: { faceUpOrbsMin: 1 }, effect: { type: 'power', amount: 20 } },
+    ],
+  };
+  const s = gameWithEffects(fx, 401);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-AURA', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-ACT'], ['FX-A-AURA']]);
+  const act = unitByName(s, 0, 'Activator'), aura = unitByName(s, 0, 'AuraBearer');
+  t('phase4-A orbs start face-down, aura off',
+    E.faceUpOrbCount(s, 0) === 0 && E.unitPower(s, aura) === 40);
+  const hand0 = s.players[0].hand.length;
+  const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id, effectIndex: 0 });
+  t('phase4-A flipOrbUp cost: orb face-up + draw + aura on',
+    r.ok && E.faceUpOrbCount(s, 0) === 1 &&
+    s.players[0].hand.length === hand0 + 1 && E.unitPower(s, aura) === 60, r.error);
+  const faceUpUid = s.players[0].orbs.find(function (o) { return E.orbFaceUp(o); });
+  const r2 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 1, targetUid: E.orbUid(faceUpUid) });
+  t('phase4-A flipOrb effect: chosen orb face-down, aura off',
+    r2.ok && E.faceUpOrbCount(s, 0) === 0 && E.unitPower(s, aura) === 40, r2.error);
+  const anyOrb = E.orbUid(s.players[0].orbs[0]);
+  const r3 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 2, targetUid: anyOrb });
+  t('phase4-A lookAtOrb logs the orb card', r3.ok &&
+    s.log.some(function (l) { return l.text.indexOf('寶玉') >= 0; }), r3.error);
+});
+
+section('phase4-A treated as name/symbol/affinity', function () {
+  const fx = {
+    'FX-A-SUP': [
+      { id: 'p4-tname', trigger: 'spec', name_en: 'Treated Name',
+        effect: { type: 'treatedAsUnitName', unitName: 'Hero' } },
+      { id: 'p4-taff', trigger: 'spec', name_en: 'Treated Affinity',
+        effect: { type: 'treatedAsAffinity', affinity: 'Flying' } },
+    ],
+    'FX-A-AURA': [
+      { id: 'p4-tsym', trigger: 'aura', target: 'self', name_en: 'Treated Symbol',
+        effect: { type: 'treatedAsSymbol', symbol: 'Hoshido' } },
+    ],
+  };
+  const s = gameWithEffects(fx, 402);
+  setHand(s, 0, ['FX-A-HERO', 'FX-A-SUP', 'FX-A-AURA', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 6);
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  const r1 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'vanguard' });
+  const r2 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-SUP'), row: 'vanguard' });
+  t('phase4-A treated name: Supporter also Hero, same-name deploy rejected',
+    r1.ok && !r2.ok);
+  const r3 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-AURA'), row: 'vanguard' });
+  const aura = unitByName(s, 0, 'AuraBearer');
+  t('phase4-A treated symbol on battlefield unit',
+    r3.ok && E.unitSymbols(s, aura).includes('Hoshido'));
+  const supCard = fixtureCards['FX-A-SUP'];
+  t('phase4-A treated affinity at card level',
+    E.cardAffinitiesOf(s, supCard).includes('Flying') &&
+    E.cardUnitNames(s, supCard).includes('Hero'));
+});
+
+section('phase4-A effect deploy row choice (no silent vanguard)', function () {
+  function setup(seed) {
+    const fx = {
+      'FX-A-ACT': [{ id: 'p4-deploy', trigger: 'activate', name_en: 'Deploy',
+        target: 'chooseRetreatCard', effect: { type: 'deployChosen' } }],
+    };
+    const s = gameWithEffects(fx, seed);
+    setHand(s, 0, ['FX-A-ACT', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-ARCH']);
+    addBonds(s, 0, 'FX-A-FILLER', 4);
+    const supUid = uidInHand(s, 0, 'FX-A-SUP');
+    s.players[0].hand.splice(s.players[0].hand.indexOf(supUid), 1);
+    s.players[0].retreat.push(supUid);
+    toAction(s, 0, [['FX-A-ACT']]);
+    const act = unitByName(s, 0, 'Activator');
+    const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+      effectIndex: 0, targetUid: supUid });
+    if (!r.ok) throw new Error('deployChosen failed: ' + r.error);
+    return s;
+  }
+  const s1 = setup(403);
+  t('phase4-A deploy row: optional moveUnit choice queued',
+    !!s1.pendingChoice && s1.pendingChoice.kind === 'moveUnit' &&
+    s1.pendingChoice.optional === true);
+  const sup1 = unitByName(s1, 0, 'Supporter');
+  E.dispatch(s1, { type: 'resolveChoice', player: 0, unitId: sup1.id });
+  t('phase4-A deploy row: choosing moves to rearguard', sup1.row === 'rearguard');
+  const s2 = setup(404);
+  E.dispatch(s2, { type: 'resolveChoice', player: 0, uid: null });
+  const sup2 = unitByName(s2, 0, 'Supporter');
+  t('phase4-A deploy row: declining stays vanguard (explicit choice)',
+    sup2.row === 'vanguard' && !s2.pendingChoice);
+});
+
+section('phase4-A composite + supp ninjutsu + real data coverage', function () {
+  const fx = {
+    'FX-A-ACT': [{ id: 'p4-comp', trigger: 'activate', name_en: 'Composite',
+      target: 'chooseOtherAlly',
+      effect: { type: 'composite', steps: [
+        { type: 'untapTarget', target: 'chosen' },
+        { type: 'power', amount: 20, duration: 'turn', target: 'chosen' },
+        { type: 'draw', amount: 1 },
+      ] } }],
+    'FX-A-SUP': [{ id: 'p4-ninja', trigger: 'onSupportSuccess', name_en: 'Ninjutsu',
+      condition: { supportSide: 'attack' },
+      effect: { type: 'deploySupportAtCombatEnd', tapped: true, discardHandFirst: true } }],
+  };
+  const s = gameWithEffects(fx, 405);
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-HERO', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER', 'FX-A-ARCH']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-ACT'], ['FX-A-HERO']]);
+  const act = unitByName(s, 0, 'Activator'), hero = unitByName(s, 0, 'Hero');
+  hero.tapped = true;
+  const hand0 = s.players[0].hand.length;
+  const r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 0, targetUnitId: hero.id });
+  t('phase4-A composite: chosen untap+power and draw',
+    r.ok && hero.tapped === false && E.unitPower(s, hero) === 70 &&
+    s.players[0].hand.length === hand0 + 1, r.error);
+  // ninjutsu: support card deploys tapped at combat end after discard choice
+  putOnTop(s, 0, 'FX-A-SUP'); putOnTop(s, 1, 'FX-B-MC');
+  E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+  t('phase4-A ninjutsu: discard choice queued',
+    !!s.pendingChoice && s.pendingChoice.kind === 'ninjutsuDiscard');
+  E.dispatch(s, { type: 'resolveChoice', player: 0, uid: s.pendingChoice.candidateUids[0] });
+  E.dispatch(s, { type: 'critical', player: 0, uid: null });
+  E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  const sup = unitByName(s, 0, 'Supporter');
+  t('phase4-A ninjutsu: support deployed tapped (row choice may pend)',
+    !!sup && sup.tapped === true);
+  if (s.pendingChoice) E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+
+  // real data: phase4-A definition presence thresholds
+  const realEff = JSON.parse(fs.readFileSync(path.join(dataDir, 'effects.json'), 'utf8'));
+  const counts = {};
+  Object.values(realEff).forEach(function (defs) {
+    defs.forEach(function (d) {
+      const ty = d.effect && d.effect.type;
+      counts[ty] = (counts[ty] || 0) + 1;
+    });
+  });
+  t('phase4-A real data: treated/flipOrb/deployChosen/increase definitions exist',
+    (counts.treatedAsSymbol || 0) + (counts.treatedAsAffinity || 0) +
+      (counts.treatedAsUnitName || 0) >= 15 &&
+    (counts.flipOrb || 0) >= 5 && (counts.deployChosen || 0) >= 20 &&
+    (counts.deploySupportAtCombatEnd || 0) >= 10,
+    JSON.stringify({ treated: counts.treatedAsSymbol, flipOrb: counts.flipOrb,
+      deployChosen: counts.deployChosen }));
+});
+
+section('phase4 integration: cannotBond AI does not stall', function () {
+  if (realCards && Array.isArray(realDecks)) {
+    const s = E.createGame({ cards: realCards, decks: [realDecks[0], realDecks[1]],
+      effects: realEffects, seed: 1000, firstPlayer: 0, names: ['AI-1', 'AI-2'] });
+    const uid = Object.keys(s.instances).find(function (u) { return s.instances[u] === 'B01-061ST'; });
+    t('phase4-int canBond false for B01-061ST', !!uid && E.canBond(s, uid) === false);
+    const other = Object.keys(s.instances).find(function (u) { return s.instances[u] === 'B01-060ST'; });
+    t('phase4-int canBond true for normal card', !!other && E.canBond(s, other) === true);
+  }
 });
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');

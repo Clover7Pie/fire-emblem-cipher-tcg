@@ -140,6 +140,7 @@ function chooseBond(state, p) {
   E.unitsOf(state, p).forEach(function (u) { fieldNames[E.unitName(state, u)] = true; });
   let best = null, bestScore = -1e9;
   pl.hand.forEach(function (uid) {
+    if (E.canBond && !E.canBond(state, uid)) return; // [特] 不可置於絆區
     const c = E.cardOf(state, uid);
     const syms = E.cardSymbols(c);
     let s = -cardValue(c) * 0.25;
@@ -597,7 +598,10 @@ function takeTurn(state, p, act) {
     if (state.phase === 'ended' || state.active !== p) return;
     if (state.phase === 'bond') {
       const r = act({ type: 'placeBond', player: p, uid: chooseBond(state, p) });
-      if (!r.ok) return;
+      if (!r.ok) { // 防卡死：放絆被拒就跳過放絆推進階段
+        const r2 = act({ type: 'placeBond', player: p, uid: null });
+        if (!r2.ok) return;
+      }
     } else if (state.phase === 'deploy') {
       deployPhase(state, p, act);
       if (state.phase === 'deploy') act({ type: 'endDeploy', player: p });
