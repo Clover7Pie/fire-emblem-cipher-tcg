@@ -127,19 +127,24 @@ section('setup + mulligan', function () {
   const totalB = fixtureDeckB.cards.reduce(function (a, e) { return a + e.count; }, 0);
   t('fixture decks are 50 cards each', totalA === 50 && totalB === 50, totalA + '/' + totalB);
   const s = newFixtureGame(1);
-  t('setup: hand 6 / orbs 5 / MC on vanguard (both players)',
+  // 官方順序：抽6 → 換手（先攻先）→ 寶玉5。換手前寶玉尚未放置。
+  t('setup: hand 6 / orbs 0 before mulligan / MC on vanguard (both players)',
     [0, 1].every(function (p) {
-      return s.players[p].hand.length === 6 && s.players[p].orbs.length === 5 &&
+      return s.players[p].hand.length === 6 && s.players[p].orbs.length === 0 &&
         E.unitsOf(s, p).length === 1 && mcOf(s, p) && mcOf(s, p).row === 'vanguard';
     }));
-  t('setup: deck 50-1-6-5=38 (both players)',
-    s.players[0].deck.length === 38 && s.players[1].deck.length === 38);
+  t('setup: deck 50-1-6=43 before orbs (both players)',
+    s.players[0].deck.length === 43 && s.players[1].deck.length === 43);
+  t('mulligan order: second player cannot decide before first player',
+    !E.dispatch(s, { type: 'mulligan', player: 1, doIt: false }).ok && !s.mulliganDone[1]);
   const r = E.dispatch(s, { type: 'mulligan', player: 0, doIt: true });
-  t('mulligan redraws 6 (deck back to 38, orbs untouched)',
-    r.ok && s.players[0].hand.length === 6 && s.players[0].deck.length === 38 && s.players[0].orbs.length === 5);
+  t('mulligan redraws 6 (deck back to 43, orbs still not placed)',
+    r.ok && s.players[0].hand.length === 6 && s.players[0].deck.length === 43 && s.players[0].orbs.length === 0);
   t('mulligan only once', !E.dispatch(s, { type: 'mulligan', player: 0, doIt: true }).ok);
   E.dispatch(s, { type: 'mulligan', player: 1, doIt: false });
-  t('after both decide: turn 1, first player, bond phase',
+  t('after both decide: orbs 5 placed, deck 38, turn 1, first player, bond phase',
+    s.players[0].orbs.length === 5 && s.players[1].orbs.length === 5 &&
+    s.players[0].deck.length === 38 && s.players[1].deck.length === 38 &&
     s.turn === 1 && s.active === 0 && s.phase === 'bond');
 });
 
@@ -254,6 +259,7 @@ section('range / distance', function () {
       E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, code), row: 'vanguard' });
     });
     E.dispatch(s, { type: 'endDeploy', player: 0 });
+    s.turn = 2; // 避開先攻第一回合禁攻（legalAttackTargets 該回合回空，另有專測）
     const enemyMc = mcOf(s, 1);
     enemyMc.row = 'rearguard'; // craft: all vanguard attackers are at distance 2
     const canHit = function (name) {
@@ -274,6 +280,7 @@ section('combat: support / critical / orb break', function () {
   const s = newFixtureGame(8);
   setHand(s, 0, ['FX-A-MC', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-FILLER']);
   skipMulligan(s);
+  s.turn = 2; // 先攻第一回合禁攻，戰鬥測試以第2回合進行
   E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
   E.dispatch(s, { type: 'endDeploy', player: 0 });
   const atk = mcOf(s, 0), def = mcOf(s, 1);
@@ -288,13 +295,16 @@ section('combat: support / critical / orb break', function () {
     s.pendingCombat.atkSupportOk === true && s.pendingCombat.atkSupportBonus === 20);
   t('same-character support fails (+0)',
     s.pendingCombat.defSupportOk === false && s.pendingCombat.defSupportBonus === 0);
+  t('failed support card goes to retreat immediately (before resolution)',
+    s.players[1].support === null && s.players[1].retreat.includes(s.pendingCombat.defSupportUid));
   t('combat power = attack + support (60 vs 40)',
     E.combatPower(s, 'atk') === 60 && E.combatPower(s, 'def') === 40,
     E.combatPower(s, 'atk') + ' vs ' + E.combatPower(s, 'def'));
   const atkSupUid = s.pendingCombat.atkSupportUid, defSupUid = s.pendingCombat.defSupportUid;
   const rc = E.dispatch(s, { type: 'critical', player: 0, uid: dupe });
-  t('critical accepted, power doubled ((40+20)*2=120)',
-    rc.ok && s.pendingCombat.critical === true && E.combatPower(s, 'atk') === 120 && s.pendingCombat.stage === 'evade',
+  t('critical accepted, snapshot added ((40+20)+60=120)',
+    rc.ok && s.pendingCombat.critical === true && s.pendingCombat.criticalBonus === 60 &&
+    E.combatPower(s, 'atk') === 120 && s.pendingCombat.stage === 'evade',
     rc.error);
   const re = E.dispatch(s, { type: 'evade', player: 1, uid: null });
   t('combat resolves back to action', re.ok && s.phase === 'action' && !s.pendingCombat);
@@ -312,6 +322,7 @@ section('evade (神速迴避) prevents destruction, even at 0 orbs', function ()
   setHand(s, 0, ['FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-FILLER', 'FX-A-ARCH']);
   setHand(s, 1, ['FX-B-MC', 'FX-B-FILLER', 'FX-B-HERO', 'FX-B-SUP', 'FX-B-ARCH', 'FX-B-FILLER']);
   skipMulligan(s);
+  s.turn = 2;
   E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
   E.dispatch(s, { type: 'endDeploy', player: 0 });
   const atk = mcOf(s, 0), def = mcOf(s, 1);
@@ -338,6 +349,7 @@ section('evade (神速迴避) prevents destruction, even at 0 orbs', function ()
 section('defeat at 0 orbs', function () {
   const s = newFixtureGame(10);
   skipMulligan(s);
+  s.turn = 2;
   E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
   E.dispatch(s, { type: 'endDeploy', player: 0 });
   const atk = mcOf(s, 0), def = mcOf(s, 1);
@@ -346,19 +358,24 @@ section('defeat at 0 orbs', function () {
   E.dispatch(s, { type: 'attack', player: 0, attackerId: atk.id, targetId: def.id });
   E.dispatch(s, { type: 'critical', player: 0, uid: null });
   E.dispatch(s, { type: 'evade', player: 1, uid: null });
-  t('MC destroyed at 0 orbs -> defeat', s.phase === 'ended' && s.winner === 0);
+  t('MC destroyed at 0 orbs -> MC stack to retreat, then defeat',
+    s.phase === 'ended' && s.winner === 0 && !mcOf(s, 1) &&
+    def.stack.every(function (uid) { return s.players[1].retreat.includes(uid); }));
   t('no further actions after game ended', !E.dispatch(s, { type: 'endTurn', player: 0 }).ok);
 });
 
 section('forced march + deck-out reshuffle', function () {
-  { // sole unit moving to rearguard is forced back
+  { // 強制進軍只限非回合玩家：回合玩家唯一單位退後衛合法，回合結束後（成為非回合玩家）才進軍
     const s = newFixtureGame(11);
     skipMulligan(s);
     E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
     E.dispatch(s, { type: 'endDeploy', player: 0 });
     const mc = mcOf(s, 0);
-    E.dispatch(s, { type: 'move', player: 0, unitId: mc.id });
-    t('forced march: sole unit returns to vanguard', mc.row === 'vanguard');
+    const mv = E.dispatch(s, { type: 'move', player: 0, unitId: mc.id });
+    t('move taps the unit (no separate moved flag)', mv.ok && mc.row === 'rearguard' && mc.tapped === true && !('moved' in mc));
+    t('forced march: active player vanguard may stay empty', mc.row === 'rearguard');
+    E.dispatch(s, { type: 'endTurn', player: 0 });
+    t('forced march: at opponent turn start, non-active player marches forward', mc.row === 'vanguard');
   }
   { // vanguard emptied by moving both units back -> all forced forward
     const s = newFixtureGame(12);
@@ -372,7 +389,10 @@ section('forced march + deck-out reshuffle', function () {
     E.dispatch(s, { type: 'move', player: 0, unitId: hero.id });
     t('move to rearguard while vanguard still occupied', hero.row === 'rearguard' && mc.row === 'vanguard');
     E.dispatch(s, { type: 'move', player: 0, unitId: mc.id });
-    t('forced march: empty vanguard pulls everyone forward',
+    t('forced march: active player may empty vanguard (both stay rearguard)',
+      hero.row === 'rearguard' && mc.row === 'rearguard');
+    E.dispatch(s, { type: 'endTurn', player: 0 });
+    t('forced march: non-active player empty vanguard pulls everyone forward',
       hero.row === 'vanguard' && mc.row === 'vanguard');
   }
   { // deck-out: retreat reshuffled into deck
@@ -389,7 +409,8 @@ section('forced march + deck-out reshuffle', function () {
     pl.infinite.push.apply(pl.infinite, pl.deck.splice(0));
     const hand2 = pl.hand.length;
     const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'draw', amount: 1 });
-    t('deck and retreat both empty: draw is a no-op, no crash', r.ok && pl.hand.length === hand2);
+    t('deck and retreat both empty: draw no-op and defeat (3.1.2), no crash',
+      r.ok && pl.hand.length === hand2 && s.phase === 'ended' && s.winner === 1);
   }
 });
 
@@ -476,29 +497,50 @@ section('load real data', function () {
 
 if (realCards && Array.isArray(realDecks)) {
   section('card pool validation', function () {
+    // 第二階段全卡池：2,587 張唯一卡（printings 另計 3,177 筆）。
     const codes = Object.keys(realCards);
-    t('276 cards in cards.json', codes.length === 276, 'got ' + codes.length);
-    const required = ['deployCost', 'attack', 'support', 'range', 'color', 'skills'];
+    t('2587 cards in cards.json', codes.length === 2587, 'got ' + codes.length);
+    const required = ['range', 'color', 'skills', 'colors', 'symbols', 'cardNameKey', 'baseCode', 'printings'];
     required.forEach(function (f) {
       const bad = codes.filter(function (code) {
         const c = realCards[code];
-        return !c || !(f in c) || c[f] === null || c[f] === undefined || c[f] === '';
+        return !c || !(f in c) || c[f] === null || c[f] === undefined || c[f] === '' ||
+          (Array.isArray(c[f]) && c[f].length === 0);
       });
-      t('all 276 cards have field "' + f + '"', bad.length === 0, bad.slice(0, 8).join(','));
+      t('all 2587 cards have non-empty field "' + f + '"', bad.length === 0, bad.slice(0, 8).join(','));
     });
-    const badNum = codes.filter(function (code) {
-      const c = realCards[code];
-      return typeof c.deployCost !== 'number' || typeof c.attack !== 'number' || typeof c.support !== 'number';
+    // X 數值卡：deployCost/attack/support 可為 null，但必須有對應 *Raw:"X"；其餘須為數字。
+    ['deployCost', 'attack', 'support'].forEach(function (f) {
+      const bad = codes.filter(function (code) {
+        const c = realCards[code];
+        if (typeof c[f] === 'number') return false;
+        return !(c[f] === null && c[f + 'Raw'] === 'X');
+      });
+      const xCount = codes.filter(function (code) { return realCards[code][f] === null; }).length;
+      t(f + ' is a number or null-with-Raw-X on all cards (X count=' + xCount + ')',
+        bad.length === 0, bad.slice(0, 8).join(','));
     });
-    t('deployCost/attack/support are numbers on all cards', badNum.length === 0, badNum.slice(0, 8).join(','));
+    t('X counts: deployCost 1 / attack 1 / support 9',
+      codes.filter(function (c) { return realCards[c].deployCost === null; }).length === 1 &&
+      codes.filter(function (c) { return realCards[c].attack === null; }).length === 1 &&
+      codes.filter(function (c) { return realCards[c].support === null; }).length === 9);
     const badSkills = codes.filter(function (code) { return !Array.isArray(realCards[code].skills); });
     t('skills is an array on all cards', badSkills.length === 0, badSkills.slice(0, 8).join(','));
-    const allowedRange = { '1': true, '2': true, '1-2': true, '1-3': true, '-': true };
+    const allowedRange = { '1': true, '2': true, '3': true, '1-2': true, '1-3': true, '2-3': true, '-': true };
     const badRange = codes.filter(function (code) { return !allowedRange[String(realCards[code].range)]; });
-    t('range values all in {1, 2, 1-2, 1-3, -}', badRange.length === 0,
+    t('range values all in {1, 2, 3, 1-2, 1-3, 2-3, -}', badRange.length === 0,
       badRange.slice(0, 8).map(function (c) { return c + '=' + realCards[c].range; }).join(','));
+    t('range 2-3 and 3 exist in full pool',
+      codes.some(function (c) { return realCards[c].range === '2-3'; }) &&
+      codes.some(function (c) { return realCards[c].range === '3'; }));
     const badCode = codes.filter(function (code) { return realCards[code].code !== code; });
     t('card.code matches its key in cards.json', badCode.length === 0, badCode.slice(0, 8).join(','));
+    t('48 dual-color cards (colors length 2, symbols length 2)',
+      codes.filter(function (c) { return realCards[c].colors.length === 2; }).length === 48 &&
+      codes.filter(function (c) { return realCards[c].symbols.length === 2; }).length === 48);
+    t('deckLimit: 5 cards with null (unlimited), rest absent (=4)',
+      codes.filter(function (c) { return 'deckLimit' in realCards[c] && realCards[c].deckLimit === null; }).length === 5 &&
+      codes.filter(function (c) { return 'deckLimit' in realCards[c] && realCards[c].deckLimit !== null; }).length === 0);
   });
 
   section('deck validation', function () {
@@ -605,6 +647,530 @@ if (realCards && Array.isArray(realDecks) && realDecks.length === 12) {
       unfinished === 0 && wins[0] + wins[1] === SIM_GAMES, unfinished + ' unfinished');
   });
 }
+
+/* ================= [第二階段] 自由組牌器 / 主人公自選 / 自訂牌組 =================
+   Added by deck-builder subagent. Only appended block; do not merge into sections above.
+   同名定義：完整卡名（含稱號），非 unit（證據見 js/deck.js 檔頭）。 */
+console.log('== deck builder / MC choice / custom decks (phase 2) ==');
+const Deck = require('../js/deck.js');
+section('deck validation', function () {
+  // fixture: same unit, different titles = different same-name groups
+  const fx = {
+    'T-001': mk('T-001', 'Hero', { name_zh: '英雄，稱號甲', deployCost: 1 }),
+    'T-002': mk('T-002', 'Hero', { name_zh: '英雄，稱號乙', deployCost: 3 }),
+    'T-003': mk('T-003', 'Hero', { name_zh: '英雄，稱號甲', deployCost: 1 }), // 再錄版：同完整卡名、不同卡號
+    'T-004': mk('T-004', 'Side', { name_zh: '配角', deployCost: 1 }),
+  };
+  t('sameNameKey: same unit different title -> different key',
+    Deck.sameNameKey(fx['T-001']) !== Deck.sameNameKey(fx['T-002']));
+  t('sameNameKey: reprint (same full name, different code) -> same key',
+    Deck.sameNameKey(fx['T-001']) === Deck.sameNameKey(fx['T-003']));
+  const printFx = {
+    'T-010': mk('T-010', 'A', { name_zh: '甲', printings: ['T-010', 'T-011'] }),
+    'T-011': mk('T-011', 'A', { name_zh: '甲（異圖）', printings: ['T-011', 'T-010'] }),
+  };
+  t('sameNameKey: printings field merges printings even if names differ',
+    Deck.sameNameKey(printFx['T-010']) === Deck.sameNameKey(printFx['T-011']));
+  t('sameNameKey: missing fields do not throw',
+    typeof Deck.sameNameKey({}) === 'string' && typeof Deck.sameNameKey(null) === 'string');
+
+  const filler = [];
+  for (let i = 0; i < 12; i++) {
+    const code = 'T-F' + i;
+    fx[code] = mk(code, 'Filler' + i, { name_zh: '填充' + i, deployCost: 1 });
+    filler.push({ code, count: 4 });
+  }
+  // 4x稱號甲 + 4x稱號乙 (same unit Hero, 8 total) + 42 filler = 50 -> legal
+  const legal = { name: '合法', mc: 'T-001', cards: [{ code: 'T-001', count: 4 }, { code: 'T-002', count: 4 }].concat(filler.slice(0, 10), [{ code: 'T-F10', count: 2 }]) };
+  t('validate: 50 cards, same unit 8 across two titles is legal', Deck.validateDeck(fx, legal).ok,
+    Deck.validateDeck(fx, legal).errors.join(';'));
+  const under = { name: '不足', mc: 'T-001', cards: legal.cards.slice(0, 3) };
+  const vUnder = Deck.validateDeck(fx, under);
+  t('validate: under 50 rejected with total in message', !vUnder.ok && vUnder.errors.some(function (e) { return e.indexOf('未達下限') >= 0; }));
+  const overName = { name: '同名超標', mc: 'T-001', cards: [{ code: 'T-001', count: 3 }, { code: 'T-003', count: 2 }].concat(filler) };
+  const vOver = Deck.validateDeck(fx, overName);
+  t('validate: same-name 3+2 across reprints > 4 rejected',
+    !vOver.ok && vOver.sameNameViolations.length === 1 && vOver.sameNameViolations[0].count === 5);
+  const big = { name: '大牌組', mc: 'T-001', cards: legal.cards.concat([{ code: 'T-F11', count: 4 }]) };
+  t('validate: no upper limit (54 cards legal)', Deck.validateDeck(fx, big).ok);
+  t('validate: MC missing rejected',
+    !Deck.validateDeck(fx, { cards: legal.cards }).ok);
+  t('validate: MC not in deck rejected',
+    Deck.validateDeck(fx, { mc: 'T-004', cards: legal.cards }).errors.some(function (e) { return e.indexOf('不在牌組內') >= 0; }));
+  t('validate: MC deployCost != 1 rejected',
+    Deck.validateDeck(fx, { mc: 'T-002', cards: legal.cards }).errors.some(function (e) { return e.indexOf('須為費用1') >= 0; }));
+  t('validate: unknown code rejected',
+    Deck.validateDeck(fx, { mc: 'T-001', cards: legal.cards.concat([{ code: 'T-XXX', count: 1 }]) })
+      .errors.some(function (e) { return e.indexOf('不存在於卡池') >= 0; }));
+  t('validate: non-positive count rejected',
+    !Deck.validateDeck(fx, { mc: 'T-001', cards: legal.cards.concat([{ code: 'T-004', count: 0 }]) }).ok);
+  t('validate: draft mode ok despite <50 (structural only)',
+    Deck.validateDeck(fx, under, { allowDraft: true }).ok);
+  t('mcCandidates: only cost-1 cards in deck',
+    JSON.stringify(Deck.mcCandidates(fx, legal).sort()) ===
+    JSON.stringify(legal.cards.map(function (e) { return e.code; }).filter(function (c) { return c !== 'T-002'; }).sort()));
+});
+
+section('deck search/filter', function () {
+  if (!realCards) { t('filter: real cards loaded', false); return; }
+  const all = Deck.filterCards(realCards, {});
+  t('filter: empty filter returns whole pool', all.length === Object.keys(realCards).length);
+  t('filter: color+cost narrows and all match (colors[] includes, dual-color aware)', (function () {
+    const r = Deck.filterCards(realCards, { color: '紅', cost: 1 });
+    return r.length > 0 && r.every(function (c) {
+      return realCards[c].colors.includes('紅') && realCards[c].deployCost === 1;
+    });
+  })());
+  t('filter: dual-color card appears under both colors', (function () {
+    const dual = Object.keys(realCards).find(function (c) { return realCards[c].colors.length === 2; });
+    return realCards[dual].colors.every(function (col) {
+      return Deck.filterCards(realCards, { color: col }).includes(dual);
+    });
+  })());
+  t('filter: cost 0 does not match X-cost (null) card',
+    !Deck.filterCards(realCards, { cost: 0 }).some(function (c) { return realCards[c].deployCost === null; }));
+  t('filter: series from code prefix', (function () {
+    const r = Deck.filterCards(realCards, { series: 'B01' });
+    return r.length > 0 && r.every(function (c) { return c.indexOf('B01-') === 0; });
+  })());
+  t('filter: range exact', Deck.filterCards(realCards, { range: '1-2' })
+    .every(function (c) { return realCards[c].range === '1-2'; }));
+  t('search: by code fragment', Deck.filterCards(realCards, { query: 'S01-001' }).includes('S01-001ST'));
+  t('search: by skill keyword (EN)', Deck.filterCards(realCards, { query: 'falchion' }).length > 0);
+  t('search: by skill keyword (ZH)', Deck.filterCards(realCards, { query: '抽' }).length > 0);
+  t('search: multi-term AND', (function () {
+    const one = Deck.filterCards(realCards, { query: '馬爾斯' }).length;
+    const two = Deck.filterCards(realCards, { query: '馬爾斯 費用不存在詞' }).length;
+    return one > 0 && two === 0;
+  })());
+  const opts = Deck.filterOptions(realCards);
+  t('filterOptions: colors/costs/series/ranges derived from data',
+    opts.colors.includes('紅') && opts.costs.includes(1) && opts.series.includes('S01') && opts.ranges.includes('1-2'));
+});
+
+section('deck code export/import', function () {
+  if (!realCards || !realDecks) { t('deck code: real data loaded', false); return; }
+  const src = { name: '往返測試', mc: realDecks[0].mc, cards: realDecks[0].cards };
+  const text = Deck.encodeDeckCode(src);
+  const back = Deck.decodeDeckCode(text, realCards);
+  t('deck code: round-trip parses clean', back.ok, back.errors.join(';'));
+  t('deck code: round-trip keeps name/mc/total/legality',
+    back.deck.name === '往返測試' && back.deck.mc === src.mc &&
+    Deck.totalCount(back.deck) === 50 && back.validation.ok);
+  t('deck code: round-trip keeps every count', src.cards.every(function (e) {
+    return Deck.countOf(back.deck, e.code) === e.count;
+  }));
+  const alt = Deck.decodeDeckCode('# comment\nMC: ' + src.mc + '\n' + src.mc + ' x2\n4 ' + src.cards[0].code + '\n', realCards);
+  t('deck code: alternate formats (MC:/CODE xN/N CODE) parse', alt.ok && Deck.countOf(alt.deck, src.mc) === 2);
+  const bad = Deck.decodeDeckCode('主人公: ZZZ-999\n4x ZZZ-001\n這不是卡號\n', realCards);
+  t('deck code: unknown codes + garbage reported, not ok',
+    !bad.ok && bad.errors.length >= 2 && bad.errors.some(function (e) { return e.indexOf('不存在於卡池') >= 0; }));
+  const dup = Deck.decodeDeckCode('主人公: ' + src.mc + '\n2x ' + src.mc + '\n2x ' + src.mc + '\n', realCards);
+  t('deck code: duplicate lines merged with warning',
+    dup.ok && Deck.countOf(dup.deck, src.mc) === 4 && dup.warnings.length === 1);
+  const illegal = Deck.decodeDeckCode('主人公: ' + src.mc + '\n4x ' + src.mc + '\n', realCards);
+  t('deck code: parses but validation flags <50',
+    illegal.ok && !illegal.validation.ok);
+});
+
+section('MC override + custom deck game start', function () {
+  if (!realCards || !realDecks) { t('mc override: real data loaded', false); return; }
+  const altMc = Deck.mcCandidates(realCards, realDecks[0]).find(function (c) { return c !== realDecks[0].mc; });
+  const s = E.createGame({
+    cards: realCards, decks: [realDecks[0], realDecks[1]], effects: realEffects,
+    seed: 42, firstPlayer: 0, mcOverrides: [altMc, null], names: ['A', 'B'],
+  });
+  const mcUnit = E.unitsOf(s, 0).find(function (u) { return u.isMC; });
+  t('mc override: chosen cost-1 card becomes MC', s.players[0].mcCode === altMc &&
+    E.codeOf(s, E.topUid(mcUnit)) === altMc);
+  t('mc override: setup sizes (hand6, orbs placed after mulligan)',
+    s.players[0].hand.length === 6 && s.players[0].orbs.length === 0 && s.players[0].deck.length === 43);
+  t('mc override: other player keeps default MC', s.players[1].mcCode === realDecks[1].mc);
+  let threw = '';
+  try {
+    E.createGame({ cards: realCards, decks: [realDecks[0], realDecks[1]], effects: {}, seed: 1, mcOverrides: ['S01-001ST', null] });
+  } catch (e) { threw = e.message; }
+  t('mc override: cost!=1 MC throws', threw.indexOf('費用須為1') >= 0, threw);
+  threw = '';
+  try {
+    E.createGame({ cards: realCards, decks: [realDecks[0], realDecks[1]], effects: {}, seed: 1, mcOverrides: [realDecks[1].mc, null] });
+  } catch (e) { threw = e.message; }
+  t('mc override: MC not in deck throws', threw.indexOf('不在牌組內') >= 0, threw);
+  // every starter deck itself must validate under deck-builder rules (same-name = full name)
+  t('validate: all 12 starter decks legal under builder rules',
+    realDecks.every(function (d) { return Deck.validateDeck(realCards, d).ok; }),
+    realDecks.map(function (d) { return d.id + ':' + Deck.validateDeck(realCards, d).errors.join('/'); }).join(' '));
+});
+
+section('custom deck AI simulation', function () {
+  if (!realCards || !realDecks) { t('custom sim: real data loaded', false); return; }
+  // Build a genuinely custom 52-card deck: S01 base, different MC, +4 of a card
+  // not in S01 (same-name group not present), -2 of the first entry.
+  const base = realDecks[0];
+  const baseKeys = {};
+  base.cards.forEach(function (e) { baseKeys[Deck.sameNameKey(realCards[e.code])] = true; });
+  const addCode = Deck.filterCards(realCards, { color: '紅' }).find(function (c) {
+    return !baseKeys[Deck.sameNameKey(realCards[c])] &&
+      realCards[c].deployCost != null && realCards[c].deployCost <= 3;
+  });
+  const custom = {
+    id: 'custom-test', name: '自訂測試牌組',
+    mc: Deck.mcCandidates(realCards, base).find(function (c) { return c !== base.mc; }),
+    cards: base.cards.map(function (e) { return { code: e.code, count: e.count }; })
+      .concat([{ code: addCode, count: 4 }]),
+  };
+  custom.cards[0].count -= 2;
+  t('custom deck: 52 cards and legal', Deck.totalCount(custom) === 52 && Deck.validateDeck(realCards, custom).ok,
+    Deck.validateDeck(realCards, custom).errors.join(';'));
+  // P2P payload shape: codes+counts+MC only, validates on the receiving side
+  const payload = Deck.serializeDeck(custom);
+  t('p2p payload: serialize/validate round-trip',
+    Deck.validateDeck(realCards, JSON.parse(JSON.stringify(payload))).ok &&
+    payload.mc === custom.mc && payload.cards.length === custom.cards.length);
+  const tampered = JSON.parse(JSON.stringify(payload));
+  tampered.cards[0].count = 9;
+  t('p2p payload: tampered same-name count rejected by validation',
+    !Deck.validateDeck(realCards, tampered).ok);
+
+  let exceptions = 0, unfinished = 0;
+  for (let i = 0; i < 6; i++) {
+    const swap = i % 2 === 1;
+    try {
+      const s = E.createGame({
+        cards: realCards, decks: swap ? [realDecks[1], custom] : [custom, realDecks[1]],
+        effects: realEffects, seed: 5000 + i * 131, firstPlayer: 0, names: ['A', 'B'],
+      });
+      E.dispatch(s, { type: 'mulligan', player: 0, doIt: AI.decideMulligan(s, 0) });
+      E.dispatch(s, { type: 'mulligan', player: 1, doIt: AI.decideMulligan(s, 1) });
+      let steps = 0;
+      while (s.phase !== 'ended' && steps++ < STEP_CAP && s.turn <= TURN_CAP) {
+        if (s.pendingCombat) {
+          const c = s.pendingCombat;
+          if (c.stage === 'critical') E.dispatch(s, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(s, c.attackerPlayer) });
+          else E.dispatch(s, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(s, c.defenderPlayer) });
+          continue;
+        }
+        AI.takeTurn(s, s.active, function (a) {
+          const r = E.dispatch(s, a);
+          let g = 0;
+          while (s.pendingCombat && s.pendingCombat.stage === 'evade' && g++ < 5) {
+            E.dispatch(s, { type: 'evade', player: s.pendingCombat.defenderPlayer, uid: AI.decideEvade(s, s.pendingCombat.defenderPlayer) });
+          }
+          return r;
+        });
+      }
+      if (s.phase !== 'ended') unfinished++;
+      console.log('  custom game ' + (i + 1) + ': ' + (swap ? 'S02 vs 自訂' : '自訂 vs S02') +
+        ' winner=' + s.winner + ' turns=' + s.turn);
+    } catch (e) {
+      exceptions++;
+      console.log('  custom game ' + (i + 1) + ' EXCEPTION ' + (e && e.stack ? e.stack.split('\n')[0] : e));
+    }
+  }
+  t('custom sim: 6 games with a custom deck, no exceptions', exceptions === 0);
+  t('custom sim: all 6 games finish with a winner', unfinished === 0);
+});
+
+
+/* ================= [第二階段] 規則修正專測（RULES-REVIEW 優先清單） ================= */
+console.log('== rules fixes (phase 2) ==');
+
+section('move taps: move/attack are mutually exclusive, untap allows re-move', function () {
+  const s = newFixtureGame(21);
+  setHand(s, 0, ['FX-A-HERO', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-SUP', 'FX-A-FILLER', 'FX-A-ARCH']);
+  skipMulligan(s);
+  s.turn = 2;
+  addBonds(s, 0, 'FX-A-FILLER', 2);
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'vanguard' });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  const hero = unitByName(s, 0, 'Hero');
+  const mv = E.dispatch(s, { type: 'move', player: 0, unitId: hero.id });
+  t('move: unit moves and taps', mv.ok && hero.row === 'rearguard' && hero.tapped === true);
+  t('move then attack rejected (tapped)',
+    !E.dispatch(s, { type: 'attack', player: 0, attackerId: hero.id, targetId: mcOf(s, 1).id }).ok);
+  t('move again while tapped rejected',
+    !E.dispatch(s, { type: 'move', player: 0, unitId: hero.id }).ok && hero.row === 'rearguard');
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'untap', unitId: hero.id });
+  const mv2 = E.dispatch(s, { type: 'move', player: 0, unitId: hero.id });
+  t('after untap (effect), unit may move again', mv2.ok && hero.row === 'vanguard' && hero.tapped === true);
+});
+
+section('attack then move rejected', function () {
+  const s = newFixtureGame(22);
+  skipMulligan(s);
+  s.turn = 2;
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  const mc = mcOf(s, 0);
+  E.dispatch(s, { type: 'attack', player: 0, attackerId: mc.id, targetId: mcOf(s, 1).id });
+  E.dispatch(s, { type: 'critical', player: 0, uid: null });
+  E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  t('attack then move rejected (tapped)',
+    mc.tapped === true && !E.dispatch(s, { type: 'move', player: 0, unitId: mc.id }).ok && mc.row === 'vanguard');
+});
+
+section('first player cannot attack on turn 1, second player can', function () {
+  const s = newFixtureGame(23);
+  skipMulligan(s); // turn 1, first player 0
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  const mc0 = mcOf(s, 0), mc1 = mcOf(s, 1);
+  t('first turn: legalAttackTargets empty for first player',
+    E.legalAttackTargets(s, mc0.id).length === 0);
+  const r = E.dispatch(s, { type: 'attack', player: 0, attackerId: mc0.id, targetId: mc1.id });
+  t('first turn: first player attack rejected, attacker not tapped',
+    !r.ok && /先攻第一回合不可攻擊/.test(r.error) && mc0.tapped === false && s.phase === 'action', r.error);
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 1 });
+  t('second player first turn (still turn 1) may attack',
+    s.turn === 1 && s.active === 1 && E.legalAttackTargets(s, mc1.id).includes(mc0.id));
+  const r2 = E.dispatch(s, { type: 'attack', player: 1, attackerId: mc1.id, targetId: mc0.id });
+  t('second player attack declared', r2.ok && s.phase === 'combat', r2.error);
+  E.dispatch(s, { type: 'critical', player: 1, uid: null });
+  E.dispatch(s, { type: 'evade', player: 0, uid: null });
+});
+
+section('class change inherits tapped, clears tempPower/usedEffects', function () {
+  const s = newFixtureGame(24);
+  setHand(s, 0, ['FX-A-HERO', 'FX-A-HERO2', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-FILLER']);
+  skipMulligan(s);
+  addBonds(s, 0, 'FX-A-FILLER', 5);
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'rearguard' });
+  const hero = unitByName(s, 0, 'Hero');
+  hero.tapped = true; hero.tempPower = 30; hero.usedEffects = { fx: '1:0' };
+  const r = E.dispatch(s, { type: 'classChange', player: 0, uid: uidInHand(s, 0, 'FX-A-HERO2'), targetUnitId: hero.id });
+  t('class change does not untap (inherits card state incl. row)',
+    r.ok && hero.tapped === true && hero.row === 'rearguard' && hero.stack.length === 2, r.error);
+  t('class change clears tempPower and usedEffects (card info reset)',
+    hero.tempPower === 0 && Object.keys(hero.usedEffects).length === 0);
+});
+
+section('critical snapshot: later power changes are not doubled; <=0 cannot declare', function () {
+  { // snapshot
+    const s = newFixtureGame(25);
+    setHand(s, 0, ['FX-A-MC', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-FILLER']);
+    skipMulligan(s);
+    s.turn = 2;
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    const atk = mcOf(s, 0);
+    putOnTop(s, 0, 'FX-A-SUP'); // +20 -> 60
+    putOnTop(s, 1, 'FX-B-MC');  // support fails -> 40
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: atk.id, targetId: mcOf(s, 1).id });
+    E.dispatch(s, { type: 'critical', player: 0, uid: uidInHand(s, 0, 'FX-A-MC') });
+    t('critical snapshot bonus = power at declaration (60), total 120',
+      s.pendingCombat.criticalBonus === 60 && E.combatPower(s, 'atk') === 120);
+    E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustPower', unitId: atk.id, amount: 10 });
+    t('power gained after critical is added once, not doubled (130, not 140)',
+      E.combatPower(s, 'atk') === 130, String(E.combatPower(s, 'atk')));
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+  { // <= 0
+    const s = newFixtureGame(26);
+    setHand(s, 0, ['FX-A-MC', 'FX-A-SUP', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-FILLER']);
+    skipMulligan(s);
+    s.turn = 2;
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    const atk = mcOf(s, 0);
+    E.dispatch(s, { type: 'manual', player: 0, kind: 'adjustPower', unitId: atk.id, amount: -100 });
+    putOnTop(s, 0, 'FX-A-SUP'); // 40-100+20 = -40
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: atk.id, targetId: mcOf(s, 1).id });
+    const dupe = uidInHand(s, 0, 'FX-A-MC');
+    t('AI decideCritical returns null at power <= 0', AI.decideCritical(s, 0) === null);
+    const r = E.dispatch(s, { type: 'critical', player: 0, uid: dupe });
+    t('critical at power <= 0 rejected, stage/hand unchanged',
+      !r.ok && /0以下/.test(r.error) && s.pendingCombat.stage === 'critical' &&
+      s.players[0].hand.includes(dupe), r.error);
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+  }
+});
+
+section('activate cost selection: specified discard/flip, invalid rejected, default strategy', function () {
+  const fxEffects = Object.assign({}, fixtureEffects, {
+    'FX-A-ACT': [{ id: 'fx-act-cost', trigger: 'activate', cost: { discard: 1, flipBond: 1 },
+      name_zh: '[起]棄1翻絆1抽1', effect: { type: 'draw', amount: 1 } }],
+  });
+  function setup(seed) {
+    const s = E.createGame({ cards: fixtureCards, decks: [fixtureDeckA, fixtureDeckB],
+      effects: fxEffects, seed, firstPlayer: 0, names: ['A', 'B'] });
+    setHand(s, 0, ['FX-A-ACT', 'FX-A-CHEAP1', 'FX-A-CHEAP2', 'FX-A-HERO', 'FX-A-SUP', 'FX-A-FILLER']);
+    skipMulligan(s);
+    addBonds(s, 0, 'FX-A-CHEAP1', 1);
+    addBonds(s, 0, 'FX-A-FILLER', 1);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-A-ACT'), row: 'vanguard' });
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    return s;
+  }
+  { // specified choices are honored
+    const s = setup(27);
+    const unit = unitByName(s, 0, 'Activator');
+    const discardUid = uidInHand(s, 0, 'FX-A-CHEAP2');
+    const bad = E.dispatch(s, { type: 'activate', player: 0, unitId: unit.id, effectIndex: 0,
+      discardUids: ['no-such-uid'], flipBondIndexes: [1] });
+    t('activate with invalid discard uid rejected, nothing paid',
+      !bad.ok && s.players[0].hand.includes(discardUid) && s.players[0].bonds.every(function (b) { return b.faceUp; }));
+    const handBefore = s.players[0].hand.length;
+    const r = E.dispatch(s, { type: 'activate', player: 0, unitId: unit.id, effectIndex: 0,
+      discardUids: [discardUid], flipBondIndexes: [1] });
+    t('activate honors specified discardUids/flipBondIndexes',
+      r.ok && s.players[0].retreat.includes(discardUid) && !s.players[0].hand.includes(discardUid) &&
+      s.players[0].bonds[0].faceUp === true && s.players[0].bonds[1].faceUp === false &&
+      s.players[0].hand.length === handBefore, // -1 discard +1 draw
+      r.error);
+  }
+  { // default: discard highest-cost non-field-duplicate, flip duplicate-color bond
+    const s = setup(28);
+    const unit = unitByName(s, 0, 'Activator');
+    const fillerUid = uidInHand(s, 0, 'FX-A-FILLER');
+    const r = E.dispatch(s, { type: 'activate', player: 0, unitId: unit.id, effectIndex: 0 });
+    t('activate default cost choice discards Filler (cost 3, not field duplicate)',
+      r.ok && s.players[0].retreat.includes(fillerUid), r.error);
+    t('activate default flip choice flips a duplicate-color bond (index 0)',
+      s.players[0].bonds[0].faceUp === false && s.players[0].bonds[1].faceUp === true);
+  }
+});
+
+section('dual-color / symbol bond check / X values', function () {
+  const cards2 = Object.assign({}, fixtureCards, {
+    'FX-D-DUAL': mk('FX-D-DUAL', 'DualUnit', { color: '白', colors: ['白', '黑'], symbols: ['Hoshido', 'Nohr'], deployCost: 1 }),
+    'FX-D-WHITE': mk('FX-D-WHITE', 'WhiteBond', { color: '白', colors: ['白'], symbols: ['Hoshido'], deployCost: 1 }),
+    'FX-D-BRAND': mk('FX-D-BRAND', 'BrandUnit', { color: '青', colors: ['青'], symbols: ['Brand'], deployCost: 1 }),
+    'FX-D-NAGA': mk('FX-D-NAGA', 'NagaUnit', { color: '青', colors: ['青'], symbols: ['Mark of Naga'], deployCost: 1 }),
+    'FX-D-BLACK': mk('FX-D-BLACK', 'BlackBond', { color: '黑', colors: ['黑'], symbols: ['Nohr'], deployCost: 1 }),
+    'FX-D-NOSYM': mk('FX-D-NOSYM', 'NoSymDual', { color: '白', colors: ['白', '黑'], deployCost: 1 }),
+    'FX-D-X': mk('FX-D-X', 'XUnit', { color: '紅', colors: ['紅'], symbols: ['Blade of Light'],
+      deployCost: null, deployCostRaw: 'X', attack: null, attackRaw: 'X', support: null, supportRaw: 'X' }),
+  });
+  const deckA2 = deckDef('FX-D', 'FX-A-MC', [
+    ['FX-A-MC', 4], ['FX-D-DUAL', 4], ['FX-D-WHITE', 4], ['FX-D-BRAND', 4], ['FX-D-NAGA', 4],
+    ['FX-D-BLACK', 4], ['FX-D-NOSYM', 4], ['FX-D-X', 4], ['FX-A-FILLER', 18],
+  ]); // 50
+  function game2(seed) {
+    return E.createGame({ cards: cards2, decks: [deckA2, fixtureDeckB], effects: {},
+      seed, firstPlayer: 0, names: ['A', 'B'] });
+  }
+  { // dual-symbol card: ALL symbols required in face-up bonds (15.1.2)
+    const s = game2(31);
+    setHand(s, 0, ['FX-D-WHITE', 'FX-D-DUAL', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-MC']);
+    skipMulligan(s);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: uidInHand(s, 0, 'FX-D-WHITE') }); // Hoshido only
+    const r = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-D-DUAL'), row: 'vanguard' });
+    t('dual-symbol card rejected with only one of its symbols in bonds', !r.ok && !unitByName(s, 0, 'DualUnit'), r.error);
+    addBonds(s, 0, 'FX-D-BLACK', 1); // Nohr bond
+    const r2 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-D-DUAL'), row: 'vanguard' });
+    t('dual-symbol card deploys when all symbols present in bonds', r2.ok && !!unitByName(s, 0, 'DualUnit'), r2.error);
+  }
+  { // blue has two symbols: same color, wrong symbol -> rejected; right symbol -> ok
+    const s = game2(32);
+    setHand(s, 0, ['FX-D-NAGA', 'FX-D-BRAND', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-MC']);
+    skipMulligan(s);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: uidInHand(s, 0, 'FX-D-NAGA') }); // 青 Mark of Naga
+    const r = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-D-BRAND'), row: 'vanguard' });
+    t('symbol check: blue Brand card rejected with only Mark of Naga bond (same color)',
+      !r.ok && /象徵/.test(r.error), r.error);
+    addBonds(s, 0, 'FX-D-BRAND', 1); // 青 Brand bond
+    const r2 = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-D-BRAND'), row: 'vanguard' });
+    t('symbol check: matching Brand bond allows deploy', r2.ok && !!unitByName(s, 0, 'BrandUnit'), r2.error);
+  }
+  { // no symbol data: fall back to colors[], any color suffices
+    const s = game2(33);
+    setHand(s, 0, ['FX-D-BLACK', 'FX-D-NOSYM', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-MC']);
+    skipMulligan(s);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: uidInHand(s, 0, 'FX-D-BLACK') });
+    const r = E.dispatch(s, { type: 'deploy', player: 0, uid: uidInHand(s, 0, 'FX-D-NOSYM'), row: 'vanguard' });
+    t('no-symbol dual-color card deploys via colors[] fallback (black bond)', r.ok && !!unitByName(s, 0, 'NoSymDual'), r.error);
+  }
+  { // X cost cannot deploy; X attack/support count as 0 without crashing
+    const s = game2(34);
+    setHand(s, 0, ['FX-D-X', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-FILLER', 'FX-A-MC', 'FX-A-FILLER']);
+    skipMulligan(s);
+    s.turn = 2;
+    addBonds(s, 0, 'FX-A-FILLER', 3);
+    E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+    const xUid = uidInHand(s, 0, 'FX-D-X');
+    const r = E.dispatch(s, { type: 'deploy', player: 0, uid: xUid, row: 'vanguard' });
+    t('X deployCost card cannot deploy normally (marked, no crash)',
+      !r.ok && /費用為X/.test(r.error) && s.players[0].hand.includes(xUid), r.error);
+    t('X attack counts as 0 in unitPower',
+      E.unitPower(s, { owner: 0, stack: [xUid], row: 'vanguard', tempPower: 0, manualPower: 0 }) === 0);
+    E.dispatch(s, { type: 'endDeploy', player: 0 });
+    putOnTop(s, 0, 'FX-D-X'); // X support card, different unit -> success with +0
+    E.dispatch(s, { type: 'attack', player: 0, attackerId: mcOf(s, 0).id, targetId: mcOf(s, 1).id });
+    t('X support counts as 0 (support succeeds, bonus 0)',
+      s.pendingCombat.atkSupportOk === true && s.pendingCombat.atkSupportBonus === 0 &&
+      E.combatPower(s, 'atk') === 40);
+    E.dispatch(s, { type: 'critical', player: 0, uid: null });
+    E.dispatch(s, { type: 'evade', player: 1, uid: null });
+    // 組牌器：把真實 X 費用卡放入合法起始牌組（換掉1張），應合法但有警告
+    const xCode = Object.keys(realCards).find(function (code) { return realCards[code].deployCost === null; });
+    const xDeck = { mc: realDecks[0].mc, cards: realDecks[0].cards.map(function (e) {
+      return { code: e.code, count: e.count };
+    }).concat([{ code: xCode, count: 1 }]) };
+    xDeck.cards[0].count -= 1;
+    const v = Deck.validateDeck(realCards, xDeck);
+    t('deck builder: X-cost card in deck is legal but warned',
+      v.ok && v.warnings.some(function (w) { return /費用為X/.test(w); }), v.errors.join(';'));
+  }
+});
+
+section('cardNameKey priority + deckLimit', function () {
+  const a = mk('T-100', 'Hero', { name_zh: '甲', printings: ['T-100'], cardNameKey: 'Hero|Title' });
+  const b = mk('T-101', 'Hero', { name_zh: '乙', printings: ['T-101', 'T-102'], cardNameKey: 'Hero|Title' });
+  const c = mk('T-102', 'Hero', { name_zh: '甲', printings: ['T-100'], cardNameKey: 'Hero|Other' });
+  t('sameNameKey: cardNameKey takes priority over name/printings',
+    Deck.sameNameKey(a) === Deck.sameNameKey(b) && Deck.sameNameKey(a) !== Deck.sameNameKey(c));
+  t('deckLimitOf: absent=4, null=Infinity, number=that number',
+    Deck.deckLimitOf({}) === 4 && Deck.deckLimitOf({ deckLimit: null }) === Infinity &&
+    Deck.deckLimitOf({ deckLimit: 2 }) === 2 && Deck.deckLimitOf({ deckLimit: 6 }) === 6);
+  const fx = {
+    'L-NULL': mk('L-NULL', 'Risen', { name_zh: '無限卡', deployCost: 1, deckLimit: null }),
+    'L-TWO': mk('L-TWO', 'Limited', { name_zh: '限二卡', deployCost: 1, deckLimit: 2 }),
+    'L-SIX': mk('L-SIX', 'Sixer', { name_zh: '限六卡', deployCost: 1, deckLimit: 6 }),
+  };
+  const fillers = [];
+  for (let i = 0; i < 12; i++) {
+    fx['L-F' + i] = mk('L-F' + i, 'LFiller' + i, { name_zh: '填充' + i, deployCost: 1 });
+    fillers.push({ code: 'L-F' + i, count: 4 });
+  }
+  const nullDeck = { mc: 'L-NULL', cards: [{ code: 'L-NULL', count: 10 }].concat(fillers.slice(0, 10)) }; // 50
+  t('deckLimit null: 10 copies legal (unlimited)', Deck.validateDeck(fx, nullDeck).ok,
+    Deck.validateDeck(fx, nullDeck).errors.join(';'));
+  const twoDeck = { mc: 'L-TWO', cards: [{ code: 'L-TWO', count: 3 }].concat(fillers.slice(0, 11), [{ code: 'L-F11', count: 3 }]) }; // 50
+  const vTwo = Deck.validateDeck(fx, twoDeck);
+  t('deckLimit 2: 3 copies rejected with limit 2',
+    !vTwo.ok && vTwo.sameNameViolations.length === 1 && vTwo.sameNameViolations[0].limit === 2 &&
+    vTwo.sameNameViolations[0].count === 3);
+  const sixDeck = { mc: 'L-SIX', cards: [{ code: 'L-SIX', count: 5 }].concat(fillers.slice(0, 11), [{ code: 'L-F11', count: 1 }]) }; // 50
+  t('deckLimit 6: 5 copies legal', Deck.validateDeck(fx, sixDeck).ok,
+    Deck.validateDeck(fx, sixDeck).errors.join(';'));
+  if (realCards) {
+    const unlimited = Object.keys(realCards).find(function (code) {
+      return 'deckLimit' in realCards[code] && realCards[code].deckLimit === null;
+    });
+    t('real pool: deckLimit null card exists and is unlimited in builder',
+      !!unlimited && Deck.deckLimitOf(realCards[unlimited]) === Infinity, unlimited || 'none');
+  }
+});
+
+section('manual breakOrb at 0 orbs does not defeat; retreating MC does', function () {
+  const s = newFixtureGame(35);
+  skipMulligan(s);
+  s.players[0].orbs = [];
+  const r = E.dispatch(s, { type: 'manual', player: 0, kind: 'breakOrb' });
+  t('manual breakOrb at 0 orbs: no orb to break, no defeat (multi-break case)',
+    r.ok && s.phase !== 'ended' && s.winner === null && !!mcOf(s, 0));
+  const mc = mcOf(s, 0);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'retreatUnit', unitId: mc.id });
+  t('MC retreated off battlefield -> defeat, stack in retreat',
+    s.phase === 'ended' && s.winner === 1 && !mcOf(s, 0) &&
+    mc.stack.every(function (uid) { return s.players[0].retreat.includes(uid); }));
+});
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
