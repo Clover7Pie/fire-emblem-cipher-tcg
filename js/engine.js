@@ -7224,7 +7224,8 @@ function critEvadeAltCosts(state, p, unit, kind) {
           !unitNamesOf(state, unit).includes(d.effect.unitName)) return;
       if (!d.effect.unitName && !auraTargetMatches(state, src, unit, d)) return;
       if (!conditionOk(state, src, d.condition, null)) return;
-      out.push({ alt: d.effect.alt });
+      out.push({ alt: d.effect.alt, sourceCode: codeOf(state, topUid(src)),
+        sourceKind: 'unit', sourceUnitId: src.id });
     });
   });
   state.players[p].hand.forEach(function (uid) {
@@ -7233,7 +7234,8 @@ function critEvadeAltCosts(state, p, unit, kind) {
           d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
       if (d.effect.unitName &&
           !unitNamesOf(state, unit).includes(d.effect.unitName)) return;
-      out.push({ alt: d.effect.alt, sourceUid: uid });
+      out.push({ alt: d.effect.alt, sourceUid: uid,
+        sourceCode: codeOf(state, uid), sourceKind: 'hand' });
     });
   });
   state.players[p].bonds.forEach(function (b) {
@@ -7242,121 +7244,176 @@ function critEvadeAltCosts(state, p, unit, kind) {
       if (d.trigger !== 'aura' || !d.effect ||
           d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
       if (d.effect.alt && d.effect.alt.kind !== 'flipSelfBond') return;
-      out.push({ alt: d.effect.alt, sourceUid: b.uid });
+      out.push({ alt: d.effect.alt, sourceUid: b.uid,
+        sourceCode: codeOf(state, b.uid), sourceKind: 'bond' });
     });
   });
   return out;
 }
+function critEvadeAltPayable(state, p, unit, entry) {
+  const alt = entry.alt || {}, pl = state.players[p];
+  const amt = alt.amount || 1;
+  switch (alt.kind) {
+    case 'discardFilter':
+      return pl.hand.some(function (uid) {
+        return cardFieldsMatch(state, unit, cardOf(state, uid), alt.filter); });
+    case 'discardFilterAmount':
+      return pl.hand.filter(function (uid) {
+        return cardFieldsMatch(state, unit, cardOf(state, uid), alt.filter);
+      }).length >= amt;
+    case 'discardCostEqual':
+      return pl.hand.some(function (uid) {
+        return deployCostOf(state, p, cardOf(state, uid)) === alt.amount; });
+    case 'discardSelf': case 'discardSelfCard':
+      return !!entry.sourceUid && pl.hand.includes(entry.sourceUid);
+    case 'flipBond':
+      return pl.bonds.filter(function (b) {
+        return b.faceUp && !bondCannotFlipDown(state, b.uid) &&
+          (!alt.filter || cardFieldsMatch(state, unit, cardOf(state, b.uid), alt.filter));
+      }).length >= amt;
+    case 'flipBondFilter':
+      return pl.bonds.filter(function (b) {
+        return b.faceUp && cardFieldsMatch(state, unit, cardOf(state, b.uid), alt.filter);
+      }).length >= amt;
+    case 'flipSelfBond':
+      return pl.bonds.some(function (b) {
+        return b.uid === entry.sourceUid && b.faceUp; });
+    case 'sendBond':
+      return pl.bonds.filter(function (b) {
+        return !alt.filter ||
+          cardFieldsMatch(state, unit, cardOf(state, b.uid), alt.filter);
+      }).length >= amt;
+    case 'sendBondAmount': return pl.bonds.length >= amt;
+    case 'sendHandAll': return pl.hand.length > 0;
+    case 'destroyOtherAlly':
+      return unitsOf(state, p).some(function (u) {
+        return u.id !== unit.id && !u.isMC; });
+    default: return false;
+  }
+}
+/* 列舉必殺/迴避替代費用（UI/AI 共用，索引與引擎支付一致）。
+   viewer 指定時：viewer !== p 只回公開來源（場上單位/表側絆），
+   手牌 SPEC 來源屬隱藏資訊不列、不露卡名。 */
+function listCritEvadeAltCosts(state, p, unit, kind, viewer) {
+  if (typeof unit === 'string') unit = state.units[unit];
+  if (!unit) return [];
+  return critEvadeAltCosts(state, p, unit, kind)
+    .map(function (entry, index) {
+      return Object.assign({}, entry, { index,
+        payable: critEvadeAltPayable(state, p, unit, entry) });
+    })
+    .filter(function (entry) {
+      return viewer == null || viewer === p || entry.sourceKind !== 'hand';
+    });
+}
 function payCritEvadeAlt(state, p, unit, kind, action) {
-  // Returns true if an alternative cost was paid. action.altCost selects
-  // non-discard alternatives; action.uid may be an alt discard card.
+  // action.altCostIndex 指定付哪一種（listCritEvadeAltCosts 的 index）；
+  // 未指定時沿用舊行為：altCost 觸發、依列舉順序付第一種可付者。
+  // action.uid 可指定棄牌型替代費用的棄哪張；未指定則依手牌順序自動挑
+  // 第一張符合者（確定性，P2P 雙方一致）。
   const alts = critEvadeAltCosts(state, p, unit, kind);
   const pl = state.players[p];
-  for (const entry of alts) {
+  const specified = action.altCostIndex != null;
+  if (specified && !alts[action.altCostIndex]) return false;
+  if (!specified && !action.altCost && !action.uid) return false;
+  const entries = specified ? [alts[action.altCostIndex]] : alts;
+  for (const entry of entries) {
     const alt = entry.alt || {};
-    if (alt.kind === 'discardFilter' && action.uid &&
-        pl.hand.includes(action.uid) &&
-        cardFieldsMatch(state, unit, cardOf(state, action.uid), alt.filter)) {
-      pl.hand.splice(pl.hand.indexOf(action.uid), 1);
-      pl.retreat.push(action.uid);
-      noteHandToRetreat(state, p, [action.uid]);
-      log(state, p, '替代費用：棄' + cardName(state, action.uid) + '。');
+    const amt = alt.amount || 1;
+    if (!critEvadeAltPayable(state, p, unit, entry)) continue;
+    const discardUid = function (uid) {
+      pl.hand.splice(pl.hand.indexOf(uid), 1);
+      pl.retreat.push(uid);
+      noteHandToRetreat(state, p, [uid]);
+      log(state, p, '替代費用：棄' + cardName(state, uid) + '。',
+        entry.sourceCode || null);
       return true;
+    };
+    if (alt.kind === 'discardFilter' || alt.kind === 'discardCostEqual') {
+      const match = function (uid) {
+        return alt.kind === 'discardFilter'
+          ? cardFieldsMatch(state, unit, cardOf(state, uid), alt.filter)
+          : deployCostOf(state, p, cardOf(state, uid)) === alt.amount;
+      };
+      if (action.uid) {
+        if (pl.hand.includes(action.uid) && match(action.uid))
+          return discardUid(action.uid);
+        if (specified) return false;
+        continue;
+      }
+      if (action.altCost || specified) return discardUid(pl.hand.find(match));
+      continue;
     }
-    if (alt.kind === 'discardCostEqual' && action.uid &&
-        pl.hand.includes(action.uid) &&
-        deployCostOf(state, p, cardOf(state, action.uid)) === alt.amount) {
-      pl.hand.splice(pl.hand.indexOf(action.uid), 1);
-      pl.retreat.push(action.uid);
-      noteHandToRetreat(state, p, [action.uid]);
-      log(state, p, '替代費用：棄' + cardName(state, action.uid) + '。');
-      return true;
+    if (alt.kind === 'discardSelf' || alt.kind === 'discardSelfCard') {
+      if (action.uid && action.uid !== entry.sourceUid) {
+        if (specified) return false;
+        continue;
+      }
+      if (action.altCost || specified || action.uid === entry.sourceUid)
+        return discardUid(entry.sourceUid);
+      continue;
     }
-    if (alt.kind === 'discardSelf' && entry.sourceUid &&
-        action.uid === entry.sourceUid && pl.hand.includes(action.uid)) {
-      pl.hand.splice(pl.hand.indexOf(action.uid), 1);
-      pl.retreat.push(action.uid);
-      noteHandToRetreat(state, p, [action.uid]);
-      log(state, p, '替代費用：棄' + cardName(state, action.uid) + '。');
-      return true;
-    }
-    if (!action.altCost) continue;
+    if (!action.altCost && !specified) continue;
     if (alt.kind === 'flipBond') {
       const pool = pl.bonds.map(function (b, i) { return i; }).filter(function (i) {
         return pl.bonds[i].faceUp && !bondCannotFlipDown(state, pl.bonds[i].uid) &&
           (!alt.filter || cardFieldsMatch(state, unit, cardOf(state, pl.bonds[i].uid), alt.filter));
       });
-      if (pool.length >= (alt.amount || 1)) {
-        pool.slice(0, alt.amount || 1).forEach(function (i) { pl.bonds[i].faceUp = false; });
-        log(state, p, '替代費用：翻' + (alt.amount || 1) + '張絆為裏側。');
-        return true;
-      }
+      pool.slice(0, amt).forEach(function (i) { pl.bonds[i].faceUp = false; });
+      log(state, p, '替代費用：翻' + amt + '張絆為裏側。', entry.sourceCode || null);
+      return true;
     }
-    if (alt.kind === 'flipSelfBond' && entry.sourceUid) {
-      const b = pl.bonds.find(function (x) { return x.uid === entry.sourceUid && x.faceUp; });
-      if (b) {
-        b.faceUp = false;
-        log(state, p, '替代費用：翻絆卡「' + cardName(state, b.uid) + '」為裏側。');
-        return true;
-      }
+    if (alt.kind === 'flipSelfBond') {
+      const b = pl.bonds.find(function (x) {
+        return x.uid === entry.sourceUid && x.faceUp; });
+      b.faceUp = false;
+      log(state, p, '替代費用：翻絆卡「' + cardName(state, b.uid) + '」為裏側。',
+        entry.sourceCode || null);
+      return true;
     }
-    if (alt.kind === 'sendBond') {
+    if (alt.kind === 'sendBond' || alt.kind === 'sendBondAmount') {
       const pool = pl.bonds.map(function (b, i) { return i; }).filter(function (i) {
-        return !alt.filter || cardFieldsMatch(state, unit, cardOf(state, pl.bonds[i].uid), alt.filter);
+        return alt.kind === 'sendBondAmount' || !alt.filter ||
+          cardFieldsMatch(state, unit, cardOf(state, pl.bonds[i].uid), alt.filter);
       });
-      if (pool.length >= (alt.amount || 1)) {
-        pool.slice(0, alt.amount || 1).sort(function (a, b) { return b - a; })
-          .forEach(function (i) { pl.retreat.push(pl.bonds.splice(i, 1)[0].uid); });
-        log(state, p, '替代費用：送' + (alt.amount || 1) + '張絆至退避區。');
-        return true;
-      }
+      pool.slice(0, amt).sort(function (a, b) { return b - a; })
+        .forEach(function (i) { pl.retreat.push(pl.bonds.splice(i, 1)[0].uid); });
+      log(state, p, '替代費用：送' + amt + '張絆至退避區。', entry.sourceCode || null);
+      return true;
     }
-    if (alt.kind === 'sendHandAll' && pl.hand.length) {
+    if (alt.kind === 'sendHandAll') {
       const all = pl.hand.splice(0);
       all.forEach(function (uid) { pl.retreat.push(uid); });
       noteHandToRetreat(state, p, all);
-      log(state, p, '替代費用：手牌全部送退避區。');
-      return true;
-    }
-    if (alt.kind === 'sendBondAmount') {
-      const pool = pl.bonds.map(function (b, i) { return i; });
-      if (pool.length < (alt.amount || 1)) return false;
-      pool.slice(0, alt.amount || 1).sort(function (a, b) { return b - a; })
-        .forEach(function (i) { pl.retreat.push(pl.bonds.splice(i, 1)[0].uid); });
+      log(state, p, '替代費用：手牌全部送退避區。', entry.sourceCode || null);
       return true;
     }
     if (alt.kind === 'discardFilterAmount') {
       const pool = pl.hand.filter(function (uid) {
         return cardFieldsMatch(state, unit, cardOf(state, uid), alt.filter); });
-      if (pool.length < (alt.amount || 1)) return false;
-      pool.slice(0, alt.amount || 1).forEach(function (uid) {
+      const chosen = pool.slice(0, amt);
+      chosen.forEach(function (uid) {
         pl.hand.splice(pl.hand.indexOf(uid), 1); pl.retreat.push(uid); });
-      noteHandToRetreat(state, p, pool.slice(0, alt.amount || 1));
+      noteHandToRetreat(state, p, chosen);
+      log(state, p, '替代費用：棄' + amt + '張符合條件的手牌。',
+        entry.sourceCode || null);
       return true;
     }
     if (alt.kind === 'flipBondFilter') {
       const pool = pl.bonds.filter(function (b) {
         return b.faceUp && cardFieldsMatch(state, unit,
           cardOf(state, b.uid), alt.filter); });
-      if (pool.length < (alt.amount || 1)) return false;
-      pool.slice(0, alt.amount || 1).forEach(function (b) { b.faceUp = false; });
-      return true;
-    }
-    if (alt.kind === 'discardSelfCard') {
-      if (!entry.sourceUid || !pl.hand.includes(entry.sourceUid)) return false;
-      pl.hand.splice(pl.hand.indexOf(entry.sourceUid), 1);
-      pl.retreat.push(entry.sourceUid);
-      noteHandToRetreat(state, p, [entry.sourceUid]);
+      pool.slice(0, amt).forEach(function (b) { b.faceUp = false; });
+      log(state, p, '替代費用：翻' + amt + '張絆為裏側。', entry.sourceCode || null);
       return true;
     }
     if (alt.kind === 'destroyOtherAlly') {
       const cand = unitsOf(state, p).find(function (u) {
         return u.id !== unit.id && !u.isMC; });
-      if (cand) {
-        log(state, p, '替代費用：破壞' + unitName(state, cand) + '。');
-        destroyUnit(state, cand, null, false);
-        return true;
-      }
+      log(state, p, '替代費用：破壞' + unitName(state, cand) + '。',
+        entry.sourceCode || null);
+      destroyUnit(state, cand, null, false);
+      return true;
     }
   }
   return false;
@@ -7366,7 +7423,10 @@ const DRAGON_BLOOD_SKILLS = ['Unbreakable Blade and Heart',
   'Brighthand Bound to Fujin', 'Peace-Desiring Will',
   'Unwavering Thoughts and Will', 'Conquest-Harboring Soul',
   'Lightpiercing Demon Eye', 'Darkness-Illuminating Smile'];
-function dynamicDefsFor(state, unit) {
+/* 光環動態取得的技能（含來源）：acquireSkillAura（來源＝光環單位）、
+   acquireDragonBlood（來源＝持有龍血技能的味方）、戰鬥中取得對手
+   支援技能（來源＝對手支援卡，戰鬥中公開）。 */
+function dynamicDefEntriesFor(state, unit) {
   const out = [];
   unitsOf(state, unit.owner).forEach(function (src) {
     if (skillsSuppressed(src)) return;
@@ -7375,7 +7435,9 @@ function dynamicDefsFor(state, unit) {
       if (d.effect.type === 'acquireSkillAura' && d.effect.skillDef &&
           auraTargetMatches(state, src, unit, d) &&
           conditionOk(state, src, d.condition, null))
-        out.push(d.effect.skillDef);
+        out.push({ def: d.effect.skillDef,
+          sourceCode: codeOf(state, topUid(src)), sourceUnitId: src.id,
+          dynamic: true });
       if (d.effect.type === 'acquireDragonBlood' && src.id === unit.id &&
           conditionOk(state, src, d.condition, null)) {
         const seen = {};
@@ -7385,7 +7447,8 @@ function dynamicDefsFor(state, unit) {
             if (!DRAGON_BLOOD_SKILLS.includes(ad.name_en)) return;
             if (seen[ad.name_en]) return;
             seen[ad.name_en] = true;
-            out.push(ad);
+            out.push({ def: ad, sourceCode: codeOf(state, topUid(ally)),
+              sourceUnitId: ally.id, dynamic: true });
           });
         });
       }
@@ -7405,18 +7468,51 @@ function dynamicDefsFor(state, unit) {
         effectsFor(state, codeOf(state, oppUid)).forEach(function (d) {
           if (d.trigger !== 'onSupportSuccess') return;
           if (seen[d.name_en]) return; seen[d.name_en] = true;
-          out.push(d);
+          out.push({ def: d, sourceCode: codeOf(state, oppUid),
+            dynamic: true });
         });
       }
     }
   }
   return out;
 }
-function bondSkillDefsFor(state, p, bondUid) {
+function dynamicDefsFor(state, unit) {
+  return dynamicDefEntriesFor(state, unit).map(function (e) { return e.def; });
+}
+/* 單位可發動的 [起] 列舉（UI/AI/引擎共用，effectIndex 與此順序一致）：
+   卡面 [起] → tempSkills 取得 → 光環動態取得；已失去的技能不列。 */
+function listActivateSkills(state, unit) {
+  if (typeof unit === 'string') unit = state.units[unit];
+  if (!unit) return [];
+  if (skillsSuppressed(unit) && !(unit.lostSkillNames || []).length) return [];
+  const loseInfo = auraLoseSkillInfo(state, unit);
+  if (loseInfo.all) return [];
+  const lost = (unit.lostSkillNames || []).concat(loseInfo.names);
+  const entries = [];
+  effectsFor(state, codeOf(state, topUid(unit))).forEach(function (d) {
+    if (d.trigger === 'activate')
+      entries.push({ def: d, sourceCode: codeOf(state, topUid(unit)),
+        sourceUnitId: unit.id, acquired: false, dynamic: false });
+  });
+  (unit.tempSkills || []).forEach(function (ts) {
+    if (ts.def && ts.def.trigger === 'activate')
+      entries.push({ def: ts.def, sourceCode: codeOf(state, topUid(unit)),
+        sourceUnitId: unit.id, acquired: true, dynamic: false });
+  });
+  dynamicDefEntriesFor(state, unit).forEach(function (e) {
+    if (e.def.trigger === 'activate')
+      entries.push(Object.assign({ acquired: true }, e));
+  });
+  return entries.filter(function (e) {
+    return !lost.includes(e.def.name_en);
+  }).map(function (e, index) { return Object.assign({ index }, e); });
+}
+function bondSkillEntriesFor(state, p, bondUid) {
   // B15-076SR: Holy War Flag bond cards possess source unit's Bond Skill
   const out = [];
   const bondCard = cardOf(state, bondUid);
   unitsOf(state, p).forEach(function (src) {
+    if (skillsSuppressed(src)) return;
     effectsFor(state, codeOf(state, topUid(src))).forEach(function (d) {
       if (d.trigger !== 'aura' || !d.effect ||
           d.effect.type !== 'bondSkillPossession') return;
@@ -7424,10 +7520,35 @@ function bondSkillDefsFor(state, p, bondUid) {
       if (d.effect.filter &&
           !cardFieldsMatch(state, src, bondCard, d.effect.filter)) return;
       effectsFor(state, codeOf(state, topUid(src))).forEach(function (bd) {
-        if (bd.trigger === 'bondActivate') out.push(bd); });
+        if (bd.trigger === 'bondActivate')
+          out.push({ def: bd, sourceCode: codeOf(state, topUid(src)),
+            sourceUnitId: src.id, possessed: true });
+      });
     });
   });
   return out;
+}
+function bondSkillDefsFor(state, p, bondUid) {
+  return bondSkillEntriesFor(state, p, bondUid)
+    .map(function (e) { return e.def; });
+}
+/* 絆卡可發動的 [絆][起] 列舉（UI/AI/引擎共用，effectIndex 與此一致）：
+   卡面絆技能 → 持有取得的絆技能（bondSkillPossession）。
+   裏側絆不可使用絆技能（亦不列舉，避免露裏側卡名）。 */
+function listBondSkills(state, p, bondUid) {
+  const bond = state.players[p].bonds.find(function (b) {
+    return b.uid === bondUid; });
+  if (!bond || !bond.faceUp) return [];
+  const entries = effectsFor(state, codeOf(state, bondUid))
+    .filter(function (d) { return d.trigger === 'bondActivate'; })
+    .map(function (d) {
+      return { def: d, sourceCode: codeOf(state, bondUid),
+        possessed: false };
+    })
+    .concat(bondSkillEntriesFor(state, p, bondUid));
+  return entries.map(function (e, index) {
+    return Object.assign({ index }, e);
+  });
 }
 function destroyUnit(state, unit, killerUnit, isRetreatEffect, orbBreakCount, bySkillEffect) {
   const owner = unit.owner, pl = state.players[owner];
@@ -8357,21 +8478,11 @@ function dispatch(state, action) {
       if (!unit || unit.owner !== p) return err('單位不存在');
       if (skillsSuppressed(unit) && !(unit.lostSkillNames || []).length)
         return err('此單位技能目前失效');
-      let defs = effectsFor(state, codeOf(state, topUid(unit)))
-        .filter(function (d) { return d.trigger === 'activate'; });
-      (unit.tempSkills || []).forEach(function (ts) {
-        if (ts.def.trigger === 'activate') defs.push(ts.def); });
-      dynamicDefsFor(state, unit).forEach(function (d) {
-        if (d.trigger === 'activate') defs.push(d); });
-      const _loseAct = auraLoseSkillInfo(state, unit);
-      if (_loseAct.all) return err('此單位已失去全部技能');
-      if (_loseAct.names.length)
-        defs = defs.filter(function (d) {
-          return !_loseAct.names.includes(d.name_en); });
-      if ((unit.lostSkillNames || []).length)
-        defs = defs.filter(function (d) {
-          return !(unit.lostSkillNames || []).includes(d.name_en); });
-      let def = defs[action.effectIndex || 0];
+      const actEntries = listActivateSkills(state, unit);
+      if (!actEntries.length && auraLoseSkillInfo(state, unit).all)
+        return err('此單位已失去全部技能');
+      const actEntry = actEntries[action.effectIndex || 0];
+      let def = actEntry && actEntry.def;
       if (!def) return err('此卡沒有已自動定義的[起]效果（未自動執行，請用手動操作）');
       const skillMod = (state.tempSkillMods || []).find(function (m) {
         return m.player === p && m.skillName === def.name_en; });
@@ -8468,7 +8579,8 @@ function dispatch(state, action) {
       const costErr = validateAndPayCost(state, unit, actCost, action, def);
       if (costErr) return err(costErr);
       Object.assign(ctx, state._lastCostCtx || {});
-      log(state, p, '發動[起] ' + (def.name_zh || def.name_en || ''), codeOf(state, topUid(unit)));
+      log(state, p, '發動[起] ' + (def.name_zh || def.name_en || ''),
+        actEntry.sourceCode || codeOf(state, topUid(unit)));
       if (def.oncePerTurn) { unit.usedEffects = unit.usedEffects || {}; unit.usedEffects[def.id] = onceKeyOf(state); }
       applyEffect(state, unit, def, ctx);
       unitsOf(state, p).slice().forEach(function (u) {
@@ -8490,10 +8602,14 @@ function dispatch(state, action) {
         if (!bondEntry) return err('絆區中沒有這張卡');
       } else if (!pl.hand.includes(uid)) return err('手牌中沒有這張卡');
       const code = codeOf(state, uid);
-      let defs = effectsFor(state, code).filter(function (d) {
-        return d.trigger === (isBond ? 'bondActivate' : 'handActivate'); });
-      if (isBond) defs = defs.concat(bondSkillDefsFor(state, p, uid));
-      const def = defs[action.effectIndex || 0];
+      if (isBond && !bondEntry.faceUp)
+        return err('裏側絆卡不可使用絆技能');
+      const zoneEntries = isBond ? listBondSkills(state, p, uid)
+        : effectsFor(state, code)
+          .filter(function (d) { return d.trigger === 'handActivate'; })
+          .map(function (d) { return { def: d, sourceCode: code }; });
+      const zoneEntry = zoneEntries[action.effectIndex || 0];
+      const def = zoneEntry && zoneEntry.def;
       if (!def) return err('此卡沒有已自動定義的' + (isBond ? '絆區' : '手牌') + '[起]效果');
       if (def.name_en && restrictionActive(state, p, 'skillBan', def.name_en))
         return err('目前不可使用「' + def.name_en + '」');
@@ -8578,7 +8694,8 @@ function dispatch(state, action) {
         state.crestPowerUsed[p] = onceKeyOf(state);
       }
       log(state, p, '發動' + (isBond ? '[絆]' : '[手]') + ' ' +
-        (def.name_zh || def.name_en || ''), code);
+        (def.name_zh || def.name_en || ''),
+        zoneEntry.sourceCode || code);
       if (def.oncePerTurn) state.usedBondHand[onceKey] = onceKeyOf(state);
       applyEffect(state, pseudo, def, ctx);
       if (!isBond && cardHasCrestPower(cardOf(state, uid))) {
@@ -8661,13 +8778,13 @@ function dispatch(state, action) {
     case 'critical': {
       const c = state.pendingCombat;
       if (!c || c.stage !== 'critical' || p !== c.attackerPlayer) return err('不在必殺攻擊宣告時機');
-      if (action.uid || action.altCost) {
+      if (action.uid || action.altCost || action.altCostIndex != null) {
         if (c.noCritical) return err('本次戰鬥不可必殺攻擊（奇蹟紋章等效果）');
         const atk = state.units[c.attackerId], pl = state.players[p];
         // 18.4.1.2.1.3：攻擊單位戰鬥力 0 以下不可宣告必殺攻擊。
         if (combatPower(state, 'atk') <= 0) return err('攻擊單位戰鬥力0以下，不可宣告必殺攻擊');
         const i = action.uid ? pl.hand.indexOf(action.uid) : -1;
-        if (i >= 0 && namesIntersect(handCardNames(state, action.uid), unitNamesOf(state, atk))) {
+        if (action.altCostIndex == null && i >= 0 && namesIntersect(handCardNames(state, action.uid), unitNamesOf(state, atk))) {
           pl.hand.splice(i, 1); pl.retreat.push(action.uid);
           noteHandToRetreat(state, p, [action.uid]);
         } else if (!payCritEvadeAlt(state, p, atk, 'critical', action)) {
@@ -8706,7 +8823,7 @@ function dispatch(state, action) {
     case 'evade': {
       const c = state.pendingCombat;
       if (!c || c.stage !== 'evade' || p !== c.defenderPlayer) return err('不在神速迴避宣告時機');
-      if (action.uid || action.altCost) {
+      if (action.uid || action.altCost || action.altCostIndex != null) {
         const defUnit = state.units[c.defenderId];
         if (c.noEvade || (c.noEvadeNonMC && defUnit && !defUnit.isMC) ||
             (c.noEvadeFilter && defUnit &&
@@ -8717,7 +8834,7 @@ function dispatch(state, action) {
           return err('本次戰鬥不可迴避（神射紋章等效果）');
         const def = defUnit, pl = state.players[p];
         const i = action.uid ? pl.hand.indexOf(action.uid) : -1;
-        if (i >= 0 && namesIntersect(handCardNames(state, action.uid), unitNamesOf(state, def))) {
+        if (action.altCostIndex == null && i >= 0 && namesIntersect(handCardNames(state, action.uid), unitNamesOf(state, def))) {
           pl.hand.splice(i, 1); pl.retreat.push(action.uid);
           noteHandToRetreat(state, p, [action.uid]);
         } else if (!payCritEvadeAlt(state, p, def, 'evade', action)) {
@@ -10544,6 +10661,7 @@ const api = {
   cardMatchesFilter, unitMatchesFilter,
   orbUid, orbFaceUp, faceUpOrbCount, unitSymbols, unitNamesOf, supportValueOf,
   cardSymbolsOf, cardAffinitiesOf, cardUnitNames, canAttackBackLineAura,
+  listActivateSkills, listBondSkills, listCritEvadeAltCosts,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 global.FEC_Engine = api;
