@@ -336,7 +336,7 @@ function scheduleAi() {
 }
 
 /* ---------- card element ----------
-   真卡圖：使用者 Drive 公開資料夾 SAMPLE 圖（308x431），小圖 sz=w200、
+   真卡圖：使用者 Drive 公開資料夾 HD 圖（643x900），小圖 sz=w200、
    懸停大圖（big）sz=w800。文字佔位卡永遠先鋪底，圖片載入失敗（onerror）
    移除圖片露出佔位卡，不破版。異圖印刷版本由 printingChoice 決定（僅顯示）。
    隱藏資訊（對手手牌/裏側寶玉/裏側絆/牌組頂）一律走 backEl，不經此函式。 */

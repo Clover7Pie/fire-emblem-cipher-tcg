@@ -2094,9 +2094,9 @@ section('phase5 card images: images.json integrity + URL/fallback/printings', fu
   const images = JSON.parse(fs.readFileSync(path.join(dataDir, 'images.json'), 'utf8'));
   const realCards = JSON.parse(fs.readFileSync(path.join(dataDir, 'cards.json'), 'utf8'));
   const codes = Object.keys(images);
-  t('images.json has 3177 printings', codes.length === 3177, String(codes.length));
-  t('images.json fileIds unique and well-formed',
-    new Set(Object.values(images)).size === codes.length &&
+  t('images.json has 3168 entries (2873 HD + 295 fallback, 9 no-image)', codes.length === 3168, String(codes.length));
+  t('images.json fileIds well-formed, 2873 unique (fallback shares)',
+    new Set(Object.values(images)).size === 2873 &&
     Object.values(images).every(function (id) { return /^[A-Za-z0-9_-]+$/.test(id); }));
   let printingsTotal = 0, printingsCovered = 0, cardsWithImage = 0;
   Object.values(realCards).forEach(function (c) {
@@ -2105,18 +2105,22 @@ section('phase5 card images: images.json integrity + URL/fallback/printings', fu
     opts.forEach(function (p) { if (images[p]) printingsCovered++; });
     if (opts.some(function (p) { return images[p]; })) cardsWithImage++;
   });
-  t('every printing has an image mapping', printingsTotal === 3177 && printingsCovered === printingsTotal,
+  t('3168/3177 printings have image mapping (9 no HD anywhere)',
+    printingsTotal === 3177 && printingsCovered === 3168,
     printingsCovered + '/' + printingsTotal);
-  t('every unique card has at least one image',
-    cardsWithImage === Object.keys(realCards).length,
+  t('all but 7 unique cards have at least one image',
+    cardsWithImage === Object.keys(realCards).length - 7,
     cardsWithImage + '/' + Object.keys(realCards).length);
   const printingSet = new Set();
   Object.values(realCards).forEach(function (c) {
     Deck.printingOptions(c).forEach(function (p) { printingSet.add(p); });
   });
-  t('images.json keys are exactly the printings set',
-    codes.length === printingSet.size &&
-    codes.every(function (p) { return printingSet.has(p); }));
+  t('images.json keys are printings minus 9 no-image',
+    codes.length === printingSet.size - 9 &&
+    codes.every(function (p) { return printingSet.has(p); }) &&
+    ['B05-054SR', 'B11-101+X', 'P11-013PR'].every(function (p) { return !images[p]; }));
+  t('plus fallback shares non-plus HD fileId',
+    images['B07-064R+'] === images['B07-064R'] && !!images['B07-064R']);
 
   const marth = realCards['B01-001SR'];
   t('default printing is representative card code',
@@ -3338,7 +3342,7 @@ section('phase6.4 builder godzilla parity', function () {
   t('phase6.4 ui has hover/modal/zone/stack viewers',
     ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
       .every(function (fn) { return ui.indexOf(fn) >= 0; }));
-  t('phase6.8 version 6.8', html.indexOf('v6.8') >= 0 && html.indexOf('?v=6.8') >= 0);
+  t('phase6.9 version 6.9', html.indexOf('v6.9') >= 0 && html.indexOf('?v=6.9') >= 0);
 });
 
 
