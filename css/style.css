@@ -280,3 +280,18 @@ label.fld{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--
 /* v6.5: 避免 AI 主人公卡下緣被 playerArea 邊界裁切，場地區域留底距 */
 .playerArea{padding-bottom:.7rem}
 .unitRow{padding-bottom:.45rem}
+
+/* v6.6: AI 主人公卡下緣裁切根因與修復。
+   根因不是卡太大：.playerArea 原 flex:1 1 0 強制雙方等高，但只有對手區多一列
+   .oppHandBacks（mini 卡高約 49px＋margin，959px 高時約 54px），且對手前衛列
+   在下方、主人公正在該列，超出等高分配的部分被 overflow-y:auto 切在卡片下緣
+   （powerChip 一併被切）；我方無卡背列、前衛列在上方，所以完整且有留白。
+   縮 --cardW 只同時縮雙方列高，補不回這 54px 的不對稱固定成本。
+   修法：(1) flex-basis 改 auto，依各自內容高分配、剩餘空間均分，不再強制等高；
+   (2) 對手手牌卡背縮小（只表張數，不需 mini 全尺寸），固定成本再降約 15px；
+   (3) unitRow 上下 padding 合計 .65rem < min-height 的 +.7rem，列高不再被
+   padding 撐大，卡下仍留 .35rem＋playerArea .7rem 底距作緩衝。 */
+@media (min-width:901px){.playerArea{flex:1 1 auto}}
+.oppHandBacks{margin-bottom:.25rem}
+.oppHandBacks .card.mini{width:calc(var(--miniW)*.78);height:calc(var(--miniW)*1.1)}
+.unitRow{padding:.3rem .35rem .35rem}

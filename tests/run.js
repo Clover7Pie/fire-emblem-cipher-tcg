@@ -3338,7 +3338,7 @@ section('phase6.4 builder godzilla parity', function () {
   t('phase6.4 ui has hover/modal/zone/stack viewers',
     ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
       .every(function (fn) { return ui.indexOf(fn) >= 0; }));
-  t('phase6.4 version 6.5', html.indexOf('v6.5') >= 0 && html.indexOf('?v=6.5') >= 0);
+  t('phase6.6 version 6.6', html.indexOf('v6.6') >= 0 && html.indexOf('?v=6.6') >= 0);
 });
 
 
@@ -3352,6 +3352,17 @@ section('phase6.5 hide english/meta', function () {
     ui.indexOf("return AFFINITY_ZH[a] || '';") >= 0);
   t('phase6.5 no native card tooltip',
     ui.indexOf("el.title = (c.name_zh") < 0 && ui.indexOf('b.title = pr') < 0);
+});
+
+section('phase6.6 opp mc clipping fix', function () {
+  const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'css', 'style.css'), 'utf8');
+  // 根因：雙方等高 flex:1 1 0，但只有對手區多一列手牌卡背；改依內容高分配
+  t('phase6.6 playerArea flex basis auto (not forced equal height)',
+    css.indexOf('@media (min-width:901px){.playerArea{flex:1 1 auto}}') >= 0);
+  t('phase6.6 opp hand backs shrunk',
+    css.indexOf('.oppHandBacks .card.mini{width:calc(var(--miniW)*.78)') >= 0);
+  t('phase6.6 unitRow padding within min-height budget',
+    css.indexOf('.unitRow{padding:.3rem .35rem .35rem}') >= 0);
 });
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
