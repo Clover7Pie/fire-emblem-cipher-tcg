@@ -178,3 +178,8 @@ header h1{font-size:1.05rem}
   #log{max-height:340px}
   #handArea{position:sticky;bottom:0;z-index:6;box-shadow:0 -4px 14px rgba(0,0,0,.45)}
 }
+
+/* 窄視窗手牌（phase6.1）：手牌列不換行，每張寬度上限為容器寬 1/6
+   （扣 5 個 gap），6 張必同時完整顯示；手牌更多時水平捲動，不擠出畫面。 */
+.handCards{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding-bottom:.15rem}
+.handCards .card{flex:0 0 min(var(--cardW),calc((100% - 2.25rem)/6));width:auto;height:auto;aspect-ratio:1/1.402;min-width:0}

@@ -177,7 +177,17 @@ function deployPhase(state, p, act) {
     pl.hand.forEach(function (uid) {
       const c = E.cardOf(state, uid);
       if (!E.bondRequirementOk(state, p, c)) return;
-      const existing = fieldByName[c.unit];
+      let existing = fieldByName[c.unit];
+      if (!existing && E.effectsFor) {
+        // SPEC 允許自指定角色轉職（如丹維德←德弗丹）
+        const fromNames = [];
+        E.effectsFor(state, c.code).forEach(function (d) {
+          if (d.trigger === 'spec' && d.effect &&
+              d.effect.type === 'allowLevelUpFrom')
+            (d.effect.fromNames || []).forEach(function (n) { fromNames.push(n); });
+        });
+        for (const n of fromNames) if (fieldByName[n]) { existing = fieldByName[n]; break; }
+      }
       const deployCost = E.deployCostOf ? E.deployCostOf(state, p, c) : c.deployCost;
       if (existing) {
         if (c.classChangeCost == null && deployCost == null) return;

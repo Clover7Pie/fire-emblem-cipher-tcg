@@ -8,23 +8,22 @@
 
 - 只對「整段英文技能文字完全符合模式、引擎能正確結算」的技能寫定義；
   比對全段錨定，多一個未支援子句就不自動化，列入未自動明標。
-- 沒有自動定義的效果不會假裝執行：UI 卡片詳情標示「尚未實作」，
-  目前不會發動。**手動操作面板已於第六階段移除**（歷史階段曾提供
-  手動結算，現已全部拿掉，右側只保留卡片詳情＋對戰紀錄），
-  不再以手動操作補未自動效果。
+- **手動操作面板已於第六階段移除**（歷史階段曾提供手動結算，現已
+  全部拿掉，右側只保留卡片詳情＋對戰紀錄）。第六階段收尾（6.1）
+  後全部技能皆已自動，無「尚未實作」標示。
 
-## 正式彙總（2026-12-31，第六階段）
+## 正式彙總（2026-12-31，第六階段收尾 6.1）
 
 | 項目 | 數量 |
 |---|---|
 | 卡片總數 | 2,587 張 |
 | 技能總數 | 5,478 個 |
-| 效果定義總數 | 5,757 條（第五階段 3,811 條；第六階段 +1,946） |
-| 已自動技能 | **5,469 個（99.84%）**（第五階段 3,634 個、66.3%） |
-| 未自動技能 | 9 個（逐條見下） |
+| 效果定義總數 | 5,767 條（第五階段 3,811 條；第六階段 +1,946；6.1 +10） |
+| 已自動技能 | **5,478 個（100%）**（第五階段 3,634 個、66.3%；第六階段 5,469 個、99.84%） |
+| 未自動技能 | 0 個 |
 | 至少 1 個技能已自動的卡 | 2,587 張（100%） |
-| 全部技能皆已自動的卡 | 2,578 張 |
-| 部分自動的卡 | 9 張 |
+| 全部技能皆已自動的卡 | 2,587 張 |
+| 部分自動的卡 | 0 張 |
 | 完全未自動的卡 | 0 張 |
 
 覆蓋率計算：技能計為已自動，當且僅當 `effects.json` 中該卡號下有 `name_en`
@@ -34,15 +33,14 @@
 python3 data-src/build_effects.py            # 合併產生並印統計
 python3 data-src/build_effects.py --dry-run  # 只印統計（本文數字以此核對）
 python3 data-src/build_effects.py --check    # 驗證 effects.json 欄位在引擎支援集合內
-node tests/run.js                            # 472 斷言全過（第六階段）
+node tests/run.js                            # 477 斷言全過（第六階段＋6.1）
 ```
 
 `--dry-run` 實跑核對（2026-12-31）：coverage before/after 皆為
-`auto_skills 5469 / unauto_skills 9 / definitions 5757 / cards_any 2587 /
-cards_all 2578 / cards_none 0`，與上表一致；未自動分類為
-轉職/等級技能 7、[自] 其他 1、SPEC/BOND/HAND/CCS 1。
+`auto_skills 5478 / unauto_skills 0 / definitions 5767 / cards_any 2587 /
+cards_all 2587 / cards_none 0`，與上表一致（冪等）。
 
-### 定義依 trigger 統計（5,757 條）
+### 定義依 trigger 統計（第六階段 5,757 條；6.1 新增 activate/aura/onAttack/spec 等 10 條）
 
 | trigger | 數量 | 說明 |
 |---|---|---|
@@ -128,29 +126,32 @@ oncePerTurn 1,164 條、optional 605 條、選目標（choose*）1,168 條。
   pendingChoice 種類；僅保留防卡死安全網（decideChoice 回 null 或被
   引擎拒絕時，可選者不發動、不可選者依序試候選）。
 
-## 未自動技能（9 條，逐條）
+## 未自動技能（0 條）
 
-嚴格全段比對未命中就明標未自動，不猜測實作：
+第六階段收尾（6.1）補齊最後 9 條，達成 5,478/5,478（100%）：
 
-| 卡號 | 技能 | 原因 |
+| 卡號 | 技能 | 補齊方式 |
 |---|---|---|
-| B09-076SR | Showdown Roar | Level Skill X：卡面資料無 X 數值（疊放張數門檻未知） |
-| B11-010HN | Sword-Smashing Axe | Level Skill X 資料缺失 |
-| B11-029SR | Determined Lanceplay | Level Skill X 資料缺失 |
-| B12-029HN | Eyes for Only One Man | Level Skill X 資料缺失 |
-| B18-087HN | Teacher-Surpassing Qualities | Level Skill X 資料缺失 |
-| B20-076HN | "Stay close to me." | Level Skill X 資料缺失 |
-| B22-053R | "Now for the clincher!" | Level Skill X 資料缺失 |
-| B21-086HN | Ice-Shrouded Lance | 本文缺字：英文本文「attacking a ,」攻擊對象缺字，無法判定條件 |
-| B22-057HN | Same Person? | 主觀條件：「若你認為 Devdan 與 Danved 是同一人」屬玩家主觀認定，引擎不代判 |
+| B09-076SR | Showdown Roar | 卡圖查證 LvS5；stackMin 5＋公開牌頂 5 張選任意數量牙卡出撃、其餘退避（lookTop pickDest deploy） |
+| B11-010HN | Sword-Smashing Axe | LvS5，stackMin 5 光環 +10 |
+| B11-029SR | Determined Lanceplay | LvS5，stackMin 5 光環 +10 |
+| B12-029HN | Eyes for Only One Man | LvS5，stackMin 5 光環 +10／破寶玉 2 |
+| B18-087HN | Teacher-Surpassing Qualities | LvS5，stackMin 5 [起] 抽 1 |
+| B20-076HN | "Stay close to me." | LvS5，stackMin 5 光環 +20 |
+| B22-053R | "Now for the clincher!" | LvS5，stackMin 5 [起] 重置 |
+| B21-086HN | Ice-Shrouded Lance | 缺字查證為攻擊魔法（Tome）單位時戰鬥力+20（targetAffinity Tome） |
+| B22-057HN | Same Person? | allowLevelUpFrom Devdan：玩家選擇將味方德弗丹轉職為丹維德即同一人認定（UI/AI 轉職入口同步放寬） |
+
+另修正 B20-064HN「Proximity to Impale」：卡圖為 LvS4，原 X 本文被
+模式剝除而無門檻自動，現 stackMin 4 單一定義；build_effects 已移除
+剝除 Level Skill X 的邏輯，避免未來假自動。技能文字中英同步更新
+（Level Skill 5／等級技能5 等）。
 
 已知限制（明標）：
 
-- Level Skill X 數字等級與轉職技能已自動，僅 X 數值缺失的 7 條未自動；
-  待資料來源補上 X 後可再建模。
 - 絆紋章數條件只計表側絆（裏側絆不參照其卡面記述）。
-- Mirage 屬性：cards.json affinities 無 Mirage，相關技能不以永遠不命中的
-  屬性自動化。
+- Mirage 屬性以 alias 解析（Mirage=Sharp 同屬性查證），cards.json
+  affinities 無 Mirage 原值。
 - 組牌限制類 SPEC（如牌組同名 5 張以上）屬組牌器範圍，引擎不處理；
   同技能的戰場部分（同名複數登場）已自動。
 

@@ -1284,7 +1284,15 @@ function onUnitClick(unit) {
   // deploy phase: selected hand + own same-name unit = class change
   if (state.phase === 'deploy' && isHumanTurn() && selectedHandUid && unit.owner === myPlayer) {
     const card = E.cardOf(state, selectedHandUid);
-    if (card.unit === E.unitName(state, unit)) {
+    // 同名升級/轉職，或 SPEC 允許自指定角色轉職（如丹維德←德弗丹「同一個人？」）
+    const allowFrom = E.effectsFor(state, card.code).some(function (d) {
+      return d.trigger === 'spec' && d.effect &&
+        (d.effect.type === 'allowLevelUpFromAny' ||
+         (d.effect.type === 'allowLevelUpFrom' &&
+          (d.effect.fromAnyAlly ||
+           (d.effect.fromNames || []).includes(E.unitName(state, unit)))));
+    });
+    if (card.unit === E.unitName(state, unit) || allowFrom) {
       applyAction({ type: 'classChange', player: myPlayer, uid: selectedHandUid, targetUnitId: unit.id });
       return;
     }

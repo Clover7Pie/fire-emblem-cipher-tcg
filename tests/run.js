@@ -2999,22 +2999,48 @@ section('phase6-D: real definitions / Mirage / Level X / deck unlimited', functi
   t('phase6-D B03-072R masquerade', has('B03-072R', 'masquerade'));
   t('phase6-D second phase defs',
     has('B12-075SR', 'secondPhase') && has('B16-066SR', 'secondPhase'));
-  // Level Skill X remains unautomated (no numeric value in data)
+  // phase6.1: last 9 unautomated completed (LvS5 x7 verified from card
+  // images, B21-086HN Tome, B22-057HN same-person) + B20-064HN LvS4 fix.
   ['B09-076SR','B11-010HN','B11-029SR','B12-029HN','B18-087HN',
    'B20-076HN','B22-053R'].forEach(function (code) {
-    const skills = cards[code].skills || [];
-    const xSkill = skills.find(function (sk) {
-      return /Level Skill X/.test(sk.text_en || ''); });
-    const auto = (effects[code] || []).some(function (d) {
-      return d.name_en === xSkill.name_en; });
-    t('phase6-D Level X unautomated ' + code, !!xSkill && !auto);
+    const sk = (cards[code].skills || []).find(function (x) {
+      return /Level Skill 5/.test(x.text_en || ''); });
+    const defs = (effects[code] || []).filter(function (d) {
+      return sk && d.name_en === sk.name_en; });
+    t('phase6.1 LvS5 automated stackMin5 ' + code,
+      !!sk && defs.length > 0 && defs.every(function (d) {
+        return d.condition && d.condition.stackMin === 5; }) &&
+      /等級技能5/.test(sk.text_zh || ''));
   });
-  t('phase6-D B21-086HN missing affinity unautomated',
-    !(effects['B21-086HN'] || []).some(function (d) {
-      return d.name_en === 'Ice-Shrouded Lance'; }));
-  t('phase6-D B22-057HN subjective unautomated',
-    !(effects['B22-057HN'] || []).some(function (d) {
-      return d.name_en === 'Same Person?'; }));
+  t('phase6.1 B20-064HN LvS4 stackMin4 single def',
+    (effects['B20-064HN'] || []).filter(function (d) {
+      return d.name_en === 'Proximity to Impale'; }).length === 1 &&
+    effects['B20-064HN'].some(function (d) {
+      return d.name_en === 'Proximity to Impale' &&
+        d.condition && d.condition.stackMin === 4; }));
+  t('phase6.1 B21-086HN Ice-Shrouded Lance anti-Tome',
+    /attacking a Tome unit/.test(cards['B21-086HN'].skills[0].text_en) &&
+    (effects['B21-086HN'] || []).some(function (d) {
+      return d.name_en === 'Ice-Shrouded Lance' &&
+        d.condition && d.condition.targetAffinity === 'Tome' &&
+        d.effect && d.effect.amount === 20; }));
+  t('phase6.1 B22-057HN Same Person allowLevelUpFrom Devdan',
+    (effects['B22-057HN'] || []).some(function (d) {
+      return d.name_en === 'Same Person?' &&
+        d.effect && d.effect.type === 'allowLevelUpFrom' &&
+        (d.effect.fromNames || []).includes('Devdan'); }));
+  // 100% coverage: every skill of every card has a definition
+  let totalSkills = 0, autoSkills = 0;
+  Object.keys(cards).forEach(function (code) {
+    const names = new Set((effects[code] || []).map(function (d) {
+      return d.name_en; }));
+    (cards[code].skills || []).forEach(function (sk) {
+      totalSkills++; if (names.has(sk.name_en)) autoSkills++;
+    });
+  });
+  t('phase6.1 automation 5478/5478 (100%)',
+    totalSkills === 5478 && autoSkills === 5478,
+    autoSkills + '/' + totalSkills);
 });
 
 section('phase6-D: engine primitives', function () {
@@ -3051,6 +3077,52 @@ section('phase6-D: engine primitives', function () {
     t('phase6-D AI decideChoice ' + kind, !!a && a.type === 'resolveChoice');
   });
   s.pendingChoice = null; s.pendingChoices = [];
+});
+
+
+
+section('phase6.1: Danved class change / LvS5 aura / Juno anti-Tome (real cards)', function () {
+  const cards = JSON.parse(fs.readFileSync(path.join(dataDir, 'cards.json'), 'utf8'));
+  const effects = JSON.parse(fs.readFileSync(path.join(dataDir, 'effects.json'), 'utf8'));
+  const deckA = deckDef('P61-A', 'B17-070N', [
+    ['B17-070N', 20], ['B22-057HN', 4], ['B11-010HN', 4],
+    ['B21-086HN', 4], ['B09-076SR', 4], ['B17-069HN', 14]]);
+  const deckB = deckDef('P61-B', 'B01-029ST', [['B01-029ST', 50]]);
+  const s = E.createGame({ cards, decks: [deckA, deckB], effects,
+    seed: 611, firstPlayer: 0, names: ['A', 'B'] });
+  skipMulligan(s);
+  // Danved class-changes onto allied Devdan (MC) via Same Person?
+  setHand(s, 0, ['B22-057HN', 'B11-010HN', 'B21-086HN',
+    'B17-070N', 'B17-070N', 'B17-070N']);
+  addBonds(s, 0, 'B17-070N', 3);
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  const handBefore = s.players[0].hand.length;
+  let r = E.dispatch(s, { type: 'classChange', player: 0,
+    uid: uidInHand(s, 0, 'B22-057HN'), targetUnitId: mcOf(s, 0).id });
+  t('phase6.1 Danved class change from Devdan + draw',
+    r.ok && E.unitName(s, mcOf(s, 0)) === 'Danved' &&
+    s.players[0].hand.length === handBefore, r.error);
+  // LvS5 aura: Ross +10 unconditional, +10 more only at stack >= 5
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'B11-010HN'), row: 'vanguard' });
+  const ross = unitByName(s, 0, 'Ross');
+  const p1 = E.unitPower(s, ross);
+  for (let i = 0; i < 4; i++) ross.stack.unshift(s.players[0].deck.pop()); // 疊在下方，頂卡仍為羅斯
+  t('phase6.1 LvS5 aura off at stack1, on at stack5 (+10)',
+    !!ross && E.unitPower(s, ross) === p1 + 10,
+    p1 + '->' + (ross && E.unitPower(s, ross)));
+  // Juno anti-Tome: attacking Tome MC Merric gains +20 combat bonus
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'B21-086HN'), row: 'vanguard' });
+  const juno = unitByName(s, 0, 'Juno');
+  s.turn = 2; s.phase = 'action'; s.active = 0;
+  r = E.dispatch(s, { type: 'attack', player: 0,
+    attackerId: juno.id, targetId: mcOf(s, 1).id });
+  t('phase6.1 Juno +20 vs Tome defender',
+    r.ok && s.pendingCombat &&
+    s.pendingCombat.combatPowerBonus[juno.id] >= 20 &&
+    s.log.some(function (l) { return /冰封之槍.*戰鬥力\+20/.test(l.text); }),
+    r.error || JSON.stringify(s.pendingCombat && s.pendingCombat.combatPowerBonus));
 });
 
 
