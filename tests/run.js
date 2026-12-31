@@ -3338,7 +3338,7 @@ section('phase6.4 builder godzilla parity', function () {
   t('phase6.4 ui has hover/modal/zone/stack viewers',
     ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
       .every(function (fn) { return ui.indexOf(fn) >= 0; }));
-  t('phase6.7 version 6.7', html.indexOf('v6.7') >= 0 && html.indexOf('?v=6.7') >= 0);
+  t('phase6.8 version 6.8', html.indexOf('v6.8') >= 0 && html.indexOf('?v=6.8') >= 0);
 });
 
 
@@ -3374,11 +3374,15 @@ section('phase6.7 max-size hover/modal', function () {
     css.indexOf('var(--hoverCardH,96dvh)') >= 0 &&
     css.indexOf('#hoverPreview .hoverEffect{width:var(--hoverDetailW,340px)') >= 0 &&
     css.indexOf('overflow-y:auto') >= 0);
-  t('phase6.7 hover sizes from wider side of anchor (does not cover hovered option)',
-    ui.indexOf('hoverAnchor = ev.currentTarget.getBoundingClientRect()') >= 0 &&
-    ui.indexOf('const roomRight = vw - anchor.right - pad - margin') >= 0 &&
-    ui.indexOf('const roomLeft = anchor.left - pad - margin') >= 0 &&
+  t('phase6.8 hover always max size, opposite edge, may cover other cards',
+    ui.indexOf('const onRight = cursorX < vw / 2') >= 0 &&
+    ui.indexOf('let cardW = maxCardH * 63 / 88') >= 0 &&
+    ui.indexOf('roomRight') < 0 && ui.indexOf('roomLeft') < 0 &&
+    ui.indexOf("hp.style.left = (onRight ? Math.max(margin, vw - w - margin) : margin) + 'px'") >= 0 &&
     ui.indexOf("hp.style.setProperty('--hoverCardH', cardH + 'px')") >= 0);
+  t('phase6.8 hover shrinks only when window too narrow for card+detail',
+    ui.indexOf('if (cardW + detailW > availW)') >= 0 &&
+    ui.indexOf('detailW = Math.max(220, availW - cardW)') >= 0);
   t('phase6.7 hover stacked on narrow/portrait',
     ui.indexOf("hp.classList.toggle('stacked', stacked)") >= 0 &&
     css.indexOf('#hoverPreview.stacked{flex-direction:column') >= 0);

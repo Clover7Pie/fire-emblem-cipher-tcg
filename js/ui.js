@@ -384,9 +384,10 @@ function printingBarEl(code, onChange) {
   });
   return bar;
 }
-/* 滑鼠移上立即大圖+效果：寬螢幕左右兩欄，左卡圖最高 96dvh、右中文詳情可捲；
-   依被懸停元素的位置選較寬的一側固定靠邊顯示，尺寸只用該側剩餘寬度，
-   因此不遮住正在懸停／選擇的卡或選項。窄螢幕改上下排列。觸控裝置不顯示。 */
+/* 滑鼠移上立即大圖+效果：寬螢幕左右兩欄，左卡圖一律 96dvh 高、右中文詳情可捲，
+   自動匹配視窗最大；依游標在哪半邊靠對側邊緣顯示，允許覆蓋其他卡
+   （pointer-events:none，不影響懸停判定），只有視窗寬放不下卡圖+詳情才等比縮。
+   窄螢幕改上下排列。觸控裝置不顯示。 */
 let hoverCode = null;
 let hoverAnchor = null;
 function showHover(code, ev) {
@@ -432,21 +433,23 @@ function moveHover(ev) {
   const anchor = hoverAnchor || (ev
     ? { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY }
     : { left: vw / 2, right: vw / 2, top: vh / 2, bottom: vh / 2 });
-  const roomRight = vw - anchor.right - pad - margin;
-  const roomLeft = anchor.left - pad - margin;
-  const onRight = roomRight >= roomLeft;
-  const room = Math.max(320, onRight ? roomRight : roomLeft);
-  const detailW = room >= 760 ? (vw >= 1600 ? 360 : 320)
-    : (room >= 620 ? 300 : (room >= 520 ? 260 : 220));
+  const cursorX = (ev && typeof ev.clientX === 'number')
+    ? ev.clientX : (anchor.left + anchor.right) / 2;
+  const onRight = cursorX < vw / 2; // 游標在左半邊→預覽靠右緣，反之靠左緣
   const chromeW = 28; // padding 8*2 + gap 12
   const maxCardH = vh * 0.96;
-  const cardW = Math.max(120, Math.min(maxCardH * 63 / 88, room - detailW - chromeW));
+  let detailW = vw >= 1600 ? 360 : 320;
+  let cardW = maxCardH * 63 / 88;
+  const availW = vw - margin * 2 - chromeW;
+  if (cardW + detailW > availW) { // 視窗寬真的放不下才縮：先縮詳情欄，再縮卡圖
+    detailW = Math.max(220, availW - cardW);
+    if (cardW + detailW > availW) cardW = Math.max(120, availW - detailW);
+  }
   const cardH = Math.min(maxCardH, cardW * 88 / 63);
   hp.style.setProperty('--hoverCardH', cardH + 'px');
   hp.style.setProperty('--hoverDetailW', detailW + 'px');
   const w = hp.offsetWidth, h = hp.offsetHeight;
-  const x = onRight ? anchor.right + pad : anchor.left - pad - w;
-  hp.style.left = Math.min(Math.max(margin, x), Math.max(margin, vw - w - margin)) + 'px';
+  hp.style.left = (onRight ? Math.max(margin, vw - w - margin) : margin) + 'px';
   hp.style.top = Math.max(margin, (vh - h) / 2) + 'px';
 }
 function hideHover() {
