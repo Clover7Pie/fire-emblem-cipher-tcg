@@ -188,31 +188,71 @@ function cardSearchText(code, card) {
   });
   return parts.filter(Boolean).join(' ').toLowerCase();
 }
-/* filterCards(cards, {query,color,cost,series,range}) -> [code...] sorted by cost, color, name.
-   Empty/'all' filter values match everything. Query is whitespace-separated AND terms,
-   matched against name/code/unit/type/affinities/skill names+texts (效果關鍵字). */
+/* 技能類型：取技能文開頭 [起]/[自]/[常]/[支]/[特] 等標籤（半形括號）。 */
+function skillTypesOf(card) {
+  var out = [];
+  (Array.isArray(card && card.skills) ? card.skills : []).forEach(function (s) {
+    var m = str(s && s.text_zh).match(/^\[([^\]]+)\]/);
+    if (m && out.indexOf(m[1]) < 0) out.push(m[1]);
+  });
+  return out;
+}
+function nameSearchText(code, card) {
+  card = card || {};
+  return [code, card.code, card.baseCode, card.unit, card.unit_zh, card.name_zh, card.name_en,
+    card.title_zh, card.title_en].filter(Boolean).join(' ').toLowerCase();
+}
+function effectSearchText(card) {
+  var parts = [];
+  (Array.isArray(card && card.skills) ? card.skills : []).forEach(function (s) {
+    if (s) parts.push(s.name_zh, s.name_en, s.text_zh, s.text_en);
+  });
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+function termsMatch(hay, query) {
+  var terms = str(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  for (var i = 0; i < terms.length; i++) if (hay.indexOf(terms[i]) < 0) return false;
+  return true;
+}
+/* filterCards(cards, {query,name,effect,color,cost,series,range,type,skillType,
+   affinity,attackMin,supportMin,sort}) -> [code...]
+   query=全欄位（舊行為）；name=卡名/卡號；effect=技能名+效果文。
+   sort: code（預設，費用→顏色→卡名→卡號）/ cost / attack / support / name。 */
 function filterCards(cards, f) {
   cards = cards || {}; f = f || {};
-  var terms = str(f.query).trim().toLowerCase().split(/\s+/).filter(Boolean);
   var out = Object.keys(cards).filter(function (code) {
     var c = cards[code] || {};
-    // 雙色卡在任一顏色篩選下都出現（colors[] 優先，退回 color）。
     var cols = (Array.isArray(c.colors) && c.colors.length) ? c.colors : (c.color ? [c.color] : []);
     if (f.color && f.color !== 'all' && cols.indexOf(f.color) < 0) return false;
-    // 費用 X（null）不配任何數字費用篩選（Number(null)===0 會誤配費用0）。
     if (f.cost != null && f.cost !== '' && f.cost !== 'all' &&
         (c.deployCost == null || Number(c.deployCost) !== Number(f.cost))) return false;
     if (f.series && f.series !== 'all' && seriesOf(code, c) !== str(f.series).toUpperCase()) return false;
     if (f.range && f.range !== 'all' && str(c.range) !== str(f.range)) return false;
-    if (terms.length) {
-      var hay = cardSearchText(code, c);
-      for (var i = 0; i < terms.length; i++) if (hay.indexOf(terms[i]) < 0) return false;
-    }
+    if (f.type && f.type !== 'all' && str(c.type) !== str(f.type)) return false;
+    if (f.affinity && f.affinity !== 'all' &&
+        (Array.isArray(c.affinities) ? c.affinities : []).indexOf(f.affinity) < 0) return false;
+    if (f.skillType && f.skillType !== 'all' && skillTypesOf(c).indexOf(f.skillType) < 0) return false;
+    if (f.attackMin != null && f.attackMin !== '' &&
+        (c.attack == null || Number(c.attack) < Number(f.attackMin))) return false;
+    if (f.supportMin != null && f.supportMin !== '' &&
+        (c.support == null || Number(c.support) < Number(f.supportMin))) return false;
+    if (f.name && !termsMatch(nameSearchText(code, c), f.name)) return false;
+    if (f.effect && !termsMatch(effectSearchText(c), f.effect)) return false;
+    if (f.query && !termsMatch(cardSearchText(code, c), f.query)) return false;
     return true;
   });
-  out.sort(function (a, b) {
+  var costOf = function (c) { return c.deployCost == null ? 99 : Number(c.deployCost); };
+  var numDesc = function (key) { return function (a, b) {
+    var va = cards[a][key] == null ? -1 : Number(cards[a][key]);
+    var vb = cards[b][key] == null ? -1 : Number(cards[b][key]);
+    return vb - va || a.localeCompare(b); }; };
+  if (f.sort === 'attack') out.sort(numDesc('attack'));
+  else if (f.sort === 'support') out.sort(numDesc('support'));
+  else if (f.sort === 'name') out.sort(function (a, b) {
+    return displayName(cards[a], a).localeCompare(displayName(cards[b], b)) || a.localeCompare(b); });
+  else if (f.sort === 'code') out.sort(function (a, b) { return a.localeCompare(b); });
+  else out.sort(function (a, b) {
     var ca = cards[a] || {}, cb = cards[b] || {};
-    var costOf = function (c) { return c.deployCost == null ? 99 : Number(c.deployCost); }; // X 費用排最後
     return costOf(ca) - costOf(cb) ||
       str(ca.color).localeCompare(str(cb.color)) ||
       displayName(ca, a).localeCompare(displayName(cb, b)) ||
@@ -222,7 +262,7 @@ function filterCards(cards, f) {
 }
 function filterOptions(cards) {
   cards = cards || {};
-  var colors = {}, costs = {}, series = {}, ranges = {};
+  var colors = {}, costs = {}, series = {}, ranges = {}, types = {}, affinities = {}, skillTypes = {};
   Object.keys(cards).forEach(function (code) {
     var c = cards[code] || {};
     ((Array.isArray(c.colors) && c.colors.length) ? c.colors : (c.color ? [c.color] : []))
@@ -230,13 +270,60 @@ function filterOptions(cards) {
     if (c.deployCost != null && isFinite(Number(c.deployCost))) costs[Number(c.deployCost)] = true;
     series[seriesOf(code, c)] = true;
     if (c.range != null && c.range !== '') ranges[str(c.range)] = true;
+    if (c.type) types[str(c.type)] = true;
+    (Array.isArray(c.affinities) ? c.affinities : []).forEach(function (a) { affinities[a] = true; });
+    skillTypesOf(c).forEach(function (s) { if (s.length <= 3) skillTypes[s] = true; });
   });
   return {
     colors: Object.keys(colors).sort(),
     costs: Object.keys(costs).map(Number).sort(function (a, b) { return a - b; }),
     series: Object.keys(series).sort(),
     ranges: Object.keys(ranges).sort(),
+    types: Object.keys(types).sort(),
+    affinities: Object.keys(affinities).sort(),
+    skillTypes: Object.keys(skillTypes).sort(),
   };
+}
+/* 費用曲線：[{cost:0..max, count}]，X費用另計 xCount。 */
+function costCurve(cards, deck) {
+  var norm = normalizeDeck(deck), byCost = {}, max = 0, xCount = 0;
+  norm.cards.forEach(function (e) {
+    var c = (cards || {})[e.code] || {};
+    if (c.deployCost == null) { xCount += e.count; return; }
+    var k = Number(c.deployCost);
+    byCost[k] = (byCost[k] || 0) + e.count;
+    if (k > max) max = k;
+  });
+  var bars = [];
+  for (var i = 0; i <= max; i++) bars.push({ cost: i, count: byCost[i] || 0 });
+  return { bars: bars, xCount: xCount };
+}
+/* JSON 匯出/匯入（比照哥吉拉匯出JSON/匯入JSON；牌組碼文字版仍保留）。 */
+function exportDeckJSON(deck) {
+  var norm = normalizeDeck(deck);
+  return JSON.stringify({ game: 'fire-emblem-cipher', version: 1,
+    name: norm.name, mc: norm.mc, cards: norm.cards }, null, 2);
+}
+function importDeckJSON(text, cards) {
+  var data;
+  try { data = JSON.parse(str(text)); } catch (e) {
+    return { ok: false, errors: ['JSON 解析失敗：' + e.message], deck: null, validation: null };
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray(data.cards))
+    return { ok: false, errors: ['JSON 格式不正確：需要 {name, mc, cards:[{code,count}]}'], deck: null, validation: null };
+  var errors = [];
+  data.cards.forEach(function (e, i) {
+    if (!e || !e.code) errors.push('第' + (i + 1) + '筆缺卡號');
+    else if (cards && !cards[str(e.code).toUpperCase()]) errors.push('卡號不存在於卡池：' + e.code);
+    if (e && !(Number(e.count) > 0)) errors.push('第' + (i + 1) + '筆張數不正確');
+  });
+  var deck = normalizeDeck({ name: data.name, mc: data.mc ? str(data.mc).toUpperCase() : null,
+    cards: data.cards.map(function (e) {
+      return { code: str(e && e.code).toUpperCase(), count: Number(e && e.count) }; }) });
+  if (!deck.cards.length && !errors.length) errors.push('牌組中沒有任何卡片');
+  if (deck.mc && cards && !cards[deck.mc]) errors.push('主人公卡號不存在於卡池：' + deck.mc);
+  return { ok: errors.length === 0, errors: errors, deck: deck,
+    validation: cards ? validateDeck(cards, deck) : null };
 }
 
 /* ---------- deck code (plain text export / import) ----------
@@ -360,6 +447,8 @@ var api = {
   mcCandidates: mcCandidates, validateDeck: validateDeck,
   filterCards: filterCards, filterOptions: filterOptions, cardSearchText: cardSearchText,
   encodeDeckCode: encodeDeckCode, decodeDeckCode: decodeDeckCode, serializeDeck: serializeDeck,
+  skillTypesOf: skillTypesOf, costCurve: costCurve,
+  exportDeckJSON: exportDeckJSON, importDeckJSON: importDeckJSON,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 global.FEC_Deck = api;

@@ -28,6 +28,9 @@ let p2pRole = null, myDeckPayload = null, guestDeckPayload = null; // serializeD
 let customDecks = []; // [{id,name,mc,cards:[{code,count}]}]，localStorage 保存
 let builder = { id: null, name: '', mc: null, counts: {} }; // counts: code -> count
 let builderDirty = false; // 組牌器有未存檔修改時，對戰改用目前組的牌組（須合法）
+let builderShown = 120; // 卡表格狀顯示上限（載入更多遞增，比照哥吉拉 btnMore）
+let choiceMinimized = false; // 效果選擇縮小看場面（比照哥吉拉選擇視窗可縮小）
+let lastGameOpts = null; // 重開一局（同牌組）用
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function deckById(id) { return DATA.decks.find(function (d) { return d.id === id; }) || DATA.decks[0]; }
@@ -166,6 +169,7 @@ async function loadData() {
 
 /* ---------- game start ---------- */
 function startGame(opts) {
+  lastGameOpts = opts; choiceMinimized = false; hideHover(); closeCardModal();
   // opts: {mode, myPlayer, deckDefs:[def0,def1], mcOverrides:[code|null,code|null], seed, firstPlayer, names}
   // def = {id?, name?, mc, cards:[{code,count}]}（起始或自訂牌組皆可）
   mode = opts.mode; myPlayer = opts.myPlayer;
@@ -336,6 +340,186 @@ function scheduleAi() {
    懸停大圖（big）sz=w800。文字佔位卡永遠先鋪底，圖片載入失敗（onerror）
    移除圖片露出佔位卡，不破版。異圖印刷版本由 printingChoice 決定（僅顯示）。
    隱藏資訊（對手手牌/裏側寶玉/裏側絆/牌組頂）一律走 backEl，不經此函式。 */
+
+/* ---------- toast / 懸停大圖預覽 / 卡片完整資訊視窗（比照哥吉拉） ---------- */
+function toast(msg, ms) {
+  const el = $('toast'); if (!el) return;
+  el.textContent = msg; el.style.display = 'block';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(function () { el.style.display = 'none'; }, ms || 2600);
+}
+function detailHtml(code) {
+  const c = DATA.cards[code]; if (!c) return '';
+  const auto = E.effectsFor(state || { effects: DATA.effects }, code);
+  let skills = '';
+  (c.skills || []).forEach(function (s) {
+    skills += '<div class="skill"><b>' + esc(s.name_zh || '') + '</b> <span class="en">' + esc(s.name_en || '') + '</span>' +
+      '<div>' + esc(s.text_zh || '') + '</div><div class="en">' + esc(s.text_en || '') + '</div></div>';
+  });
+  return '<h4>' + esc(c.name_zh || '') + ' <span class="hint">' + esc(c.name_en || '') + '</span></h4>' +
+    '<div class="hint">' + esc(code) + '・' + esc(c.title_en || '') + '・' + esc(c.type || '') +
+    '<br>顏色 ' + esc(colorsText(c) || '-') + '（' + esc(((c.symbols && c.symbols.length) ? c.symbols : [c.symbol_en]).filter(Boolean).join(' / ')) + '）費用 ' + statText(c.deployCost, c.deployCostRaw) +
+    (c.classChangeCost != null ? ' / 轉職費用 ' + c.classChangeCost : '') +
+    '<br>戰鬥力 ' + statText(c.attack, c.attackRaw) + '・支援力 ' + statText(c.support, c.supportRaw) + '・射程 ' + esc(c.range || '-') +
+    ((c.affinities && c.affinities.length) ? '<br>屬性 ' + esc(c.affinities.map(affinityLabel).join('・')) : '') +
+    ((c.printings && c.printings.length > 1) ? '<br>印刷版本 ' + esc(c.printings.join(' / ')) + '（異圖數值效果相同，可用按鈕切換卡圖）' : '') + '</div>' +
+    skills +
+    (auto.length
+      ? '<p><span class="tag auto">已自動執行</span> ' + auto.map(function (a) { return esc(a.name_zh || a.name_en || a.id); }).join('、') + '</p>'
+      : '<p><span class="tag unimplemented">尚未實作</span> 此卡效果尚未實作，目前不會發動。</p>');
+}
+function printingBarEl(code, onChange) {
+  const c = DATA.cards[code]; const printings = D.printingOptions(c || {});
+  if (printings.length < 2) return null;
+  const current = D.resolvePrinting(c, printingChoice[code]);
+  const bar = document.createElement('div'); bar.className = 'printingBar';
+  printings.forEach(function (pr, i) {
+    const b = document.createElement('button');
+    b.textContent = String(i + 1); b.title = pr + (pr === code ? '（代表）' : '');
+    if (pr === current) b.className = 'primary sel';
+    b.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      printingChoice[code] = pr;
+      if (onChange) onChange();
+      if (state) render(); else renderBuilder();
+    });
+    bar.appendChild(b);
+  });
+  return bar;
+}
+/* 滑鼠移上立即大圖+效果：浮動預覽跟隨游標、螢幕放得下最大、不遮游標下方選項
+   （預覽 pointer-events:none 且依游標位置翻邊）。觸控裝置不顯示（點開視窗）。 */
+let hoverCode = null;
+function showHover(code, ev) {
+  if (!window.matchMedia || !window.matchMedia('(hover:hover)').matches) return;
+  const hp = $('hoverPreview'); if (!hp || !DATA.cards[code]) return;
+  if (hoverCode !== code) {
+    hoverCode = code;
+    hp.innerHTML = '';
+    const plan = D.cardImagePlan(DATA.images, DATA.cards[code],
+      { printing: printingChoice[code], size: 'w800', failed: failedImageUrls });
+    if (plan.mode === 'image') {
+      const img = document.createElement('img'); img.src = plan.url;
+      img.alt = DATA.cards[code].name_zh || code; img.draggable = false;
+      img.addEventListener('error', function () { failedImageUrls.add(plan.url); img.remove(); });
+      hp.appendChild(img);
+    }
+    const eff = document.createElement('div'); eff.className = 'hoverEffect';
+    eff.innerHTML = detailHtml(code);
+    hp.appendChild(eff);
+  }
+  hp.style.display = 'flex';
+  moveHover(ev);
+}
+function moveHover(ev) {
+  const hp = $('hoverPreview'); if (!hp || hp.style.display === 'none' || !ev) return;
+  const pad = 14, w = hp.offsetWidth, h = hp.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = ev.clientX - w - pad;
+  if (y + h > window.innerHeight - 8) y = window.innerHeight - h - 8;
+  hp.style.left = Math.max(8, x) + 'px';
+  hp.style.top = Math.max(8, y) + 'px';
+}
+function hideHover() {
+  const hp = $('hoverPreview'); if (hp) hp.style.display = 'none';
+  hoverCode = null;
+}
+function bindHover(el, code) {
+  el.addEventListener('mouseenter', function (ev) { showHover(code, ev); });
+  el.addEventListener('mousemove', moveHover);
+  el.addEventListener('mouseleave', hideHover);
+}
+/* 點卡跳出完整資訊視窗：大圖+異圖1/2/3+完整中英效果+數值；
+   opts.builder=true 時視窗內可調數量/設主人公。 */
+function openCardModal(code, opts) {
+  opts = opts || {};
+  const c = DATA.cards[code]; if (!c) return;
+  hideHover();
+  const bg = $('cardModalBg'), modal = $('cardModal');
+  modal.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'choiceHead';
+  head.innerHTML = '<h2>' + esc(c.name_zh || c.name_en || code) + '</h2>';
+  const close = document.createElement('button'); close.textContent = '關閉 ✕';
+  close.addEventListener('click', closeCardModal);
+  head.appendChild(close); modal.appendChild(head);
+  const grid = document.createElement('div'); grid.className = 'cardDetailGrid';
+  const left = document.createElement('div');
+  left.appendChild(cardEl(code, { big: true, noHover: true }));
+  const bar = printingBarEl(code, function () { openCardModal(code, opts); });
+  if (bar) left.appendChild(bar);
+  if (opts.builder) {
+    left.appendChild(countBtns(code, function () { openCardModal(code, opts); }));
+    if (Number(c.deployCost) === 1) {
+      const mcBtn = document.createElement('button');
+      mcBtn.textContent = builder.mc === code ? '主人公' : '設主人公';
+      mcBtn.disabled = builder.mc === code;
+      mcBtn.addEventListener('click', function () {
+        if (!builder.counts[code]) builder.counts[code] = 1;
+        builder.mc = code; builderDirty = true; renderBuilder(); openCardModal(code, opts);
+      });
+      left.appendChild(mcBtn);
+    }
+  }
+  grid.appendChild(left);
+  const right = document.createElement('div'); right.innerHTML = detailHtml(code);
+  grid.appendChild(right);
+  modal.appendChild(grid);
+  bg.classList.add('open');
+}
+function closeCardModal() { $('cardModalBg').classList.remove('open'); }
+/* 區域全表視窗（退避/無限區點開看全部，格狀小圖，點卡開完整資訊、懸停大圖）。 */
+function openZoneModal(title, uids) {
+  hideHover();
+  const bg = $('cardModalBg'), modal = $('cardModal');
+  modal.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'choiceHead';
+  head.innerHTML = '<h2>' + esc(title) + '（' + uids.length + '張）</h2>';
+  const close = document.createElement('button'); close.textContent = '關閉 ✕';
+  close.addEventListener('click', closeCardModal);
+  head.appendChild(close); modal.appendChild(head);
+  if (!uids.length) modal.innerHTML += '<p class="hint">（空）</p>';
+  const grid = document.createElement('div'); grid.className = 'zoneGrid';
+  uids.slice().reverse().forEach(function (uid) {
+    const code = E.codeOf(state, uid); if (!code) return;
+    const cell = document.createElement('button'); cell.className = 'zoneCell';
+    cell.appendChild(cardEl(code, { mini: true }));
+    const cap = document.createElement('span');
+    cap.textContent = (DATA.cards[code] || {}).name_zh || code;
+    cell.appendChild(cap);
+    bindHover(cell, code);
+    cell.addEventListener('click', function () { openCardModal(code); });
+    grid.appendChild(cell);
+  });
+  modal.appendChild(grid);
+  bg.classList.add('open');
+}
+/* 疊卡列表視窗：頂層→下方逐張列出，點列開完整資訊、懸停大圖。 */
+function openStackModal(unit) {
+  hideHover();
+  const bg = $('cardModalBg'), modal = $('cardModal');
+  modal.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'choiceHead';
+  head.innerHTML = '<h2>' + esc(E.unitName(state, unit)) + ' 的疊卡（共' + unit.stack.length + '張）</h2>';
+  const close = document.createElement('button'); close.textContent = '關閉 ✕';
+  close.addEventListener('click', closeCardModal);
+  head.appendChild(close); modal.appendChild(head);
+  const list = document.createElement('div'); list.className = 'stackList';
+  unit.stack.slice().reverse().forEach(function (uid, i) {
+    const code = E.codeOf(state, uid); if (!code) return;
+    const row = document.createElement('button'); row.className = 'stackRow';
+    row.appendChild(cardEl(code, { mini: true }));
+    const txt = document.createElement('span');
+    txt.innerHTML = '<b>' + esc((DATA.cards[code] || {}).name_zh || code) + '</b> ' +
+      '<span class="hint">' + (i === 0 ? '頂層' : '下方第' + i + '張') + '・' + esc(code) + '</span>';
+    row.appendChild(txt);
+    bindHover(row, code);
+    row.addEventListener('click', function () { openCardModal(code); });
+    list.appendChild(row);
+  });
+  modal.appendChild(list);
+  bg.classList.add('open');
+}
+
 function cardEl(code, opts) {
   opts = opts || {};
   const c = DATA.cards[code] || { code, name_zh: code };
@@ -382,11 +566,32 @@ function cardEl(code, opts) {
     el.appendChild(b);
   }
   if (opts.stackCount > 1) {
-    const s = document.createElement('span'); s.className = 'stackBadge'; s.textContent = '疊' + opts.stackCount;
+    const s = document.createElement('button'); s.className = 'stackBadge';
+    s.textContent = '疊' + opts.stackCount; s.title = '點開看疊卡列表';
+    if (opts.onStackClick) s.addEventListener('click', function (ev) {
+      ev.stopPropagation(); opts.onStackClick();
+    });
     el.appendChild(s);
   }
+  if (!opts.noHover) bindHover(el, code);
   el.addEventListener('mouseenter', function () { showDetail(code, opts.detailTarget); });
-  el.addEventListener('click', function () { showDetail(code, opts.detailTarget); if (opts.onClick) opts.onClick(); });
+  /* 手機長按看完整資訊、不觸發動作（比照哥吉拉點開大圖；桌機點擊照常動作）。 */
+  let pressTimer = null, longPressed = false;
+  el.addEventListener('touchstart', function () {
+    longPressed = false;
+    pressTimer = setTimeout(function () {
+      longPressed = true; openCardModal(code, { builder: !!opts.builderModal });
+    }, 500);
+  }, { passive: true });
+  ['touchend', 'touchmove', 'touchcancel'].forEach(function (evName) {
+    el.addEventListener(evName, function () { clearTimeout(pressTimer); }, { passive: true });
+  });
+  el.addEventListener('click', function (ev) {
+    if (longPressed) { longPressed = false; ev.stopPropagation(); return; }
+    showDetail(code, opts.detailTarget);
+    if (opts.modalOnClick) openCardModal(code, { builder: !!opts.builderModal });
+    if (opts.onClick) opts.onClick();
+  });
   return el;
 }
 function backEl(label) {
@@ -410,48 +615,14 @@ function hiddenZoneLabel(uid) {
 
 function showDetail(code, targetId) {
   const c = DATA.cards[code]; if (!c) return;
-  const auto = E.effectsFor(state || { effects: DATA.effects }, code);
   const box = $(targetId || 'cardDetail'); if (!box) return;
   box.innerHTML = '';
-  box.appendChild(cardEl(code, { big: true, detailTarget: targetId }));
-  /* 異圖印刷版本切換（比照哥吉拉異圖按鈕）：只換顯示圖，不影響對局狀態，P2P 不需同步。 */
-  const printings = D.printingOptions(c);
-  if (printings.length > 1) {
-    const current = D.resolvePrinting(c, printingChoice[code]);
-    const bar = document.createElement('div'); bar.className = 'printingBar';
-    const label = document.createElement('span'); label.className = 'hint';
-    label.textContent = '異圖印刷版本：';
-    bar.appendChild(label);
-    printings.forEach(function (p) {
-      const b = document.createElement('button');
-      b.textContent = p + (p === code ? '（代表）' : '');
-      if (p === current) b.className = 'primary';
-      b.addEventListener('click', function () {
-        printingChoice[code] = p;
-        showDetail(code, targetId);
-        if (state && targetId !== 'builderDetail') render(); // 場上/手牌同步換圖（僅顯示）
-      });
-      bar.appendChild(b);
-    });
-    box.appendChild(bar);
-  }
+  box.appendChild(cardEl(code, { big: true, detailTarget: targetId, modalOnClick: true,
+    builderModal: targetId === 'builderDetail' }));
+  const bar = printingBarEl(code, function () { showDetail(code, targetId); });
+  if (bar) box.appendChild(bar);
   const info = document.createElement('div');
-  let skills = '';
-  (c.skills || []).forEach(function (s) {
-    skills += '<div class="skill"><b>' + esc(s.name_zh || '') + '</b> <span class="en">' + esc(s.name_en || '') + '</span>' +
-      '<div>' + esc(s.text_zh || '') + '</div><div class="en">' + esc(s.text_en || '') + '</div></div>';
-  });
-  info.innerHTML =
-    '<h4>' + esc(c.name_zh || '') + ' <span class="hint">' + esc(c.name_en || '') + '</span></h4>' +
-    '<div class="hint">' + esc(code) + '・' + esc(c.title_en || '') + '・' + esc(c.type || '') +
-    '<br>顏色 ' + esc(colorsText(c) || '-') + '（' + esc(((c.symbols && c.symbols.length) ? c.symbols : [c.symbol_en]).filter(Boolean).join(' / ')) + '）費用 ' + statText(c.deployCost, c.deployCostRaw) +
-    (c.classChangeCost != null ? ' / 轉職費用 ' + c.classChangeCost : '') +
-    '<br>戰鬥力 ' + statText(c.attack, c.attackRaw) + '・支援力 ' + statText(c.support, c.supportRaw) + '・射程 ' + esc(c.range || '-') +
-    ((c.printings && c.printings.length > 1) ? '<br>印刷版本 ' + esc(c.printings.join(' / ')) + '（異圖數值效果相同，可用上方按鈕切換卡圖）' : '') + '</div>' +
-    skills +
-    (auto.length
-      ? '<p><span class="tag auto">已自動執行</span> ' + auto.map(function (a) { return esc(a.name_zh || a.name_en || a.id); }).join('、') + '</p>'
-      : '<p><span class="tag unimplemented">尚未實作</span> 此卡效果尚未實作，目前不會發動。</p>');
+  info.innerHTML = detailHtml(code);
   box.appendChild(info);
 }
 
@@ -464,6 +635,14 @@ function renderPlayerArea(container, p, isMine) {
     '<span class="sub">寶玉 ' + pl.orbs.length + '・手牌 ' + pl.hand.length + '・絆 ' + pl.bonds.length +
     '・牌組 ' + pl.deck.length + '・退避 ' + pl.retreat.length + '</span>';
   container.appendChild(head);
+  if (!isMine && mode !== 'aivsai') {
+    const backs = document.createElement('div'); backs.className = 'oppHandBacks';
+    backs.title = '對手手牌 ' + pl.hand.length + ' 張（隱藏）';
+    for (let i = 0; i < pl.hand.length; i++) {
+      const b = backEl(''); b.classList.add('mini'); backs.appendChild(b);
+    }
+    container.appendChild(backs);
+  }
   const zones = document.createElement('div'); zones.className = 'zones';
   const rows = document.createElement('div'); rows.className = 'rows';
   // opponent: rearguard on top, vanguard below (facing); mine: vanguard on top
@@ -481,6 +660,7 @@ function renderPlayerArea(container, p, isMine) {
           E.legalAttackTargets(state, selectedUnitId).includes(u.id)));
       rowEl.appendChild(cardEl(code, {
         tapped: u.tapped, power: E.unitPower(state, u), stackCount: u.stack.length,
+        onStackClick: function () { openStackModal(u); },
         badge: u.isMC ? '主人公' : null,
         selected: selectedUnitId === u.id ||
           !!(pendingCostSelection && (pendingCostSelection.targetUnitId === u.id ||
@@ -514,13 +694,23 @@ function renderPlayerArea(container, p, isMine) {
     else z.innerHTML += '（空）';
   });
   zoneBox('牌組（' + pl.deck.length + '）', function (z) { z.innerHTML += pl.deck.length ? '▦ 卡背' : '（空）'; });
-  zoneBox('退避區（' + pl.retreat.length + '）', function (z) {
+  zoneBox('退避區（' + pl.retreat.length + '）點開看全部', function (z) {
     if (pl.retreat.length) z.appendChild(cardEl(E.codeOf(state, pl.retreat[pl.retreat.length - 1]), { mini: true }));
     else z.innerHTML += '（空）';
+    z.classList.add('clickableZone');
+    z.title = '點開看退避區全部卡片';
+    z.addEventListener('click', function () {
+      openZoneModal((isMine ? '你的' : '對手') + '退避區', pl.retreat);
+    });
   });
-  zoneBox('無限區（' + pl.infinite.length + '）', function (z) {
+  zoneBox('無限區（' + pl.infinite.length + '）點開看全部', function (z) {
     pl.infinite.slice(-3).forEach(function (uid) { z.appendChild(cardEl(E.codeOf(state, uid), { mini: true })); });
     if (!pl.infinite.length) z.innerHTML += '（空）';
+    z.classList.add('clickableZone');
+    z.title = '點開看無限區全部卡片';
+    z.addEventListener('click', function () {
+      openZoneModal((isMine ? '你的' : '對手') + '無限區', pl.infinite);
+    });
   });
   zoneBox('絆區（' + pl.bonds.length + '）', function (z) {
     const br = document.createElement('div'); br.className = 'bondRow';
@@ -837,6 +1027,8 @@ function renderButtons() {
     return;
   }
   if (!isHumanTurn()) return;
+  if ((state.pendingChoice || pendingCostSelection) && !choiceMinimized)
+    btn('縮小看場面', function () { choiceMinimized = true; render(); });
   // 待選（觸發效果）：來源卡小圖 + 候選卡小圖按鈕（懸停大圖），可取消依規則
   if (state.pendingChoice && !pendingCostSelection) {
     const ch = state.pendingChoice;
@@ -1128,7 +1320,7 @@ function renderLog() {
   const box = $('log'); box.innerHTML = '';
   state.log.slice(-80).forEach(function (entry) {
     const row = document.createElement('div'); row.className = 'logRow';
-    if (entry.source && DATA.cards[entry.source]) row.appendChild(cardEl(entry.source, { mini: true }));
+    if (entry.source && DATA.cards[entry.source]) row.appendChild(cardEl(entry.source, { mini: true, modalOnClick: true }));
     const txt = document.createElement('div');
     txt.innerHTML = (entry.player != null ? '<span class="who">' + esc(state.players[entry.player].name) + '</span> ' : '') + esc(entry.text);
     row.appendChild(txt);
@@ -1146,10 +1338,19 @@ function render() {
   renderPlayerArea($('oppAreaInner'), oppPlayer(), false);
   renderPlayerArea($('myAreaInner'), myPlayer, true);
   renderHand();
+  document.querySelectorAll('.phaseBadge').forEach(function (el) {
+    el.classList.toggle('current', el.dataset.phase === state.phase ||
+      (state.phase === 'mulligan' && el.dataset.phase === 'bond'));
+  });
   $('phaseInfo').textContent = '第' + state.turn + '回合・' + (PHASE_ZH[state.phase] || state.phase) +
     '・' + (state.phase === 'ended' ? '結束' : state.players[state.active].name + ' 的回合') +
     (mode === 'p2p' ? '・P2P ' + (p2pRole === 'host' ? '房主' : '加入者') : '');
-  $('prompt').textContent = promptText();
+  const choosing = !!(state.pendingChoice || pendingCostSelection) && isHumanTurn();
+  if (!choosing) choiceMinimized = false;
+  $('choiceReturnRow').classList.toggle('hidden', !(choosing && choiceMinimized));
+  $('prompt').textContent = choiceMinimized && choosing
+    ? '效果選擇已縮小（看完場面按「回到效果選擇」，選擇未結算、不能繞過）。' : promptText();
+  $('actionBtns').style.display = choiceMinimized && choosing ? 'none' : '';
   renderButtons(); renderLog();
   $('statusBar').textContent = mode === 'p2p' ? ('P2P ' + (P2P.isConnected() ? '已連線' : '未連線')) :
     mode === 'aivsai' ? 'AI 對 AI 觀戰' : '單機 AI 對戰';
@@ -1317,12 +1518,31 @@ function wire() {
     });
   });
   $('toggleBoardMenu').addEventListener('click', function () { $('boardPanelMenu').classList.toggle('hidden'); });
+  $('cardModalBg').addEventListener('click', function (e) {
+    if (e.target === $('cardModalBg')) closeCardModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { closeCardModal(); hideHover(); }
+  });
+  $('returnChoiceBtn').addEventListener('click', function () { choiceMinimized = false; render(); });
+  $('copyRoomCode').addEventListener('click', function () {
+    const code = $('roomCodeOut').textContent.trim(); if (!code) return;
+    if (navigator.clipboard && navigator.clipboard.writeText)
+      navigator.clipboard.writeText(code).then(
+        function () { toast('邀請碼 ' + code + ' 已複製。'); },
+        function () { toast('複製失敗，房間碼：' + code); });
+    else toast('房間碼：' + code);
+  });
   $('toggleBoard').addEventListener('click', function () { boardBgOn = !boardBgOn; render(); });
   $('surrenderBtn').addEventListener('click', function () {
     if (!state || mode === 'aivsai' || state.phase === 'ended') return;
     if (confirm('確定投降？')) applyAction({ type: 'surrender', player: myPlayer });
   });
   $('restartBtn').addEventListener('click', function () {
+    if (mode !== 'p2p' && lastGameOpts && confirm('以相同牌組重開一局？（取消則回大廳）')) {
+      startGame(Object.assign({}, lastGameOpts, { seed: Math.floor(Math.random() * 1e9) }));
+      return;
+    }
     if (mode === 'p2p' && p2pRole === 'host' && P2P.isConnected() && myDeckPayload && guestDeckPayload &&
         confirm('以相同牌組重開一局？（取消則回大廳）')) {
       const msg = { kind: 'start', seed: Math.floor(Math.random() * 1e9), decks: [myDeckPayload, guestDeckPayload], firstPlayer: Math.random() < 0.5 ? 0 : 1 };
@@ -1342,6 +1562,7 @@ function wire() {
     guestDeckPayload = null; p2pRole = 'host';
     const code = P2P.genCode();
     $('roomCodeOut').textContent = code;
+    $('copyRoomCode').classList.remove('hidden');
     $('p2pStatus').textContent = '建立房間中…把房間碼 ' + code + ' 告訴對手，等待加入。';
     try {
       await P2P.host(code, p2pHandlers());
@@ -1459,81 +1680,120 @@ function cardMetaLine(c, code) {
     '・戰鬥力' + statText(c.attack, c.attackRaw) + '・支援' + statText(c.support, c.supportRaw) +
     '・射程' + (c.range || '-');
 }
-function countBtns(code) {
-  const wrap = document.createElement('span'); wrap.className = 'countBtns';
+function setBuilderCount(code, n) {
+  n = Math.max(0, Math.min(99, Math.floor(Number(n) || 0)));
+  if (n <= 0) delete builder.counts[code]; else builder.counts[code] = n;
+  if (builder.mc && !builder.counts[builder.mc]) builder.mc = null;
+  builderDirty = true;
+  renderBuilder();
+}
+function countBtns(code, after) {
+  const wrap = document.createElement('span'); wrap.className = 'qtyRow';
   const minus = document.createElement('button'); minus.textContent = '−'; minus.title = '移除1張';
-  minus.addEventListener('click', function () { changeBuilderCount(code, -1); });
-  const n = document.createElement('span'); n.className = 'inDeckCount';
-  n.textContent = 'x' + (builder.counts[code] || 0);
+  minus.addEventListener('click', function (ev) {
+    ev.stopPropagation(); changeBuilderCount(code, -1); if (after) after();
+  });
+  const input = document.createElement('input');
+  input.type = 'number'; input.min = '0'; input.max = '99';
+  input.className = 'qtyInput'; input.value = builder.counts[code] || 0;
+  input.title = '直接輸入張數';
+  const limit = D.deckLimitOf(DATA.cards[code]);
+  if ((builder.counts[code] || 0) > limit) input.classList.add('over');
+  else if ((builder.counts[code] || 0) >= limit && limit !== Infinity) input.classList.add('full');
+  else if (builder.counts[code]) input.classList.add('mid');
+  input.addEventListener('click', function (ev) { ev.stopPropagation(); });
+  input.addEventListener('change', function () { setBuilderCount(code, input.value); if (after) after(); });
   const plus = document.createElement('button'); plus.textContent = '＋'; plus.title = '加入1張';
-  plus.addEventListener('click', function () { changeBuilderCount(code, 1); });
-  wrap.append(minus, n, plus);
+  plus.addEventListener('click', function (ev) {
+    ev.stopPropagation(); changeBuilderCount(code, 1); if (after) after();
+  });
+  wrap.append(minus, input, plus);
   return wrap;
 }
+function builderFilters() {
+  return {
+    name: $('bNameQuery').value, effect: $('bEffectQuery').value,
+    type: $('bType').value, cost: $('bCost').value, range: $('bRange').value,
+    skillType: $('bSkillType').value, series: $('bSeries').value, color: $('bColor').value,
+    affinity: $('bAffinity').value, attackMin: $('bAttackMin').value,
+    supportMin: $('bSupportMin').value, sort: $('bSort').value,
+  };
+}
+function persistBuilderDraft() {
+  try { localStorage.setItem('fecipher.builderDraft.v1', JSON.stringify(builderDef())); } catch (e) {}
+}
 function renderBuilder() {
+  if (DATA) persistBuilderDraft();
   const dh = $('builderDirtyHint');
   if (dh) dh.textContent = builderDirty ? '組牌器有未存檔修改：對戰將使用目前組的牌組（須合法）。' : '';
   if (!DATA) return;
   const def = builderDef();
   const v = D.validateDeck(DATA.cards, def);
-  // same-name group totals (for pool display)
   const groupTotals = {};
   def.cards.forEach(function (e) {
     const k = D.sameNameKey(DATA.cards[e.code]);
     groupTotals[k] = (groupTotals[k] || 0) + e.count;
   });
 
-  /* pool */
-  const codes = D.filterCards(DATA.cards, {
-    query: $('bQuery').value, color: $('bColor').value, cost: $('bCost').value,
-    series: $('bSeries').value, range: $('bRange').value,
-  });
-  const CAP = 200;
-  $('bPoolCount').textContent = '符合條件 ' + codes.length + ' 張（卡池共 ' + Object.keys(DATA.cards).length + ' 張）' +
-    (codes.length > CAP ? '，僅顯示前 ' + CAP + ' 張，請縮小搜尋範圍' : '') + '。懸停看完整效果文。';
+  /* 卡表格狀（比照哥吉拉截圖）：大卡圖、卡名/卡號數值、異圖1/2/3、- 數量 + */
+  const codes = D.filterCards(DATA.cards, builderFilters());
+  $('poolTitle').textContent = '卡表（全部 ' + Object.keys(DATA.cards).length + ' 組）';
+  $('bPoolCount').textContent = '共 ' + codes.length + ' 組（顯示 ' +
+    Math.min(builderShown, codes.length) + ' 組）・點圖片跳出完整資訊，滑鼠移上去有大圖跟效果。';
   const pool = $('bPool'); pool.innerHTML = '';
-  codes.slice(0, CAP).forEach(function (code) {
+  codes.slice(0, builderShown).forEach(function (code) {
     const c = DATA.cards[code] || {};
-    const row = document.createElement('div'); row.className = 'poolRow';
-    row.appendChild(cardEl(code, { mini: true, detailTarget: 'builderDetail' }));
-    const info = document.createElement('div'); info.className = 'poolInfo';
+    const tile = document.createElement('div'); tile.className = 'cardTile';
+    const thumb = cardEl(code, { big: true, detailTarget: 'builderDetail',
+      modalOnClick: true, builderModal: true });
+    thumb.classList.add('tileThumb');
+    tile.appendChild(thumb);
     const group = groupTotals[D.sameNameKey(c)] || 0;
-    info.innerHTML = '<div class="pname">' + esc(c.name_zh || c.name_en || code) + '</div>' +
-      '<div class="pmeta">' + esc(cardMetaLine(c, code)) +
-      (group > (builder.counts[code] || 0) ? '・同名合計 ' + group + ' 張' : '') + '</div>';
-    info.addEventListener('mouseenter', function () { showDetail(code, 'builderDetail'); });
-    row.appendChild(info);
+    const cap = document.createElement('div'); cap.className = 'tileCap';
+    cap.innerHTML = '<b>' + esc(c.name_zh || c.name_en || code) + '</b><br>' +
+      esc(code) + '・' + esc(colorsText(c) || '-') + '・費用' + statText(c.deployCost, c.deployCostRaw) +
+      (c.classChangeCost != null ? '/轉職' + c.classChangeCost : '') +
+      '<br>戰鬥力' + statText(c.attack, c.attackRaw) + '・支援' + statText(c.support, c.supportRaw) +
+      '・射程' + esc(c.range || '-') +
+      (group > (builder.counts[code] || 0) ? '<br>同名合計 ' + group + ' 張' : '');
+    bindHover(cap, code);
+    cap.addEventListener('click', function () { openCardModal(code, { builder: true }); });
+    tile.appendChild(cap);
+    const bar = printingBarEl(code);
+    if (bar) tile.appendChild(bar);
     if (Number(c.deployCost) === 1) {
-      const mcBtn = document.createElement('button');
+      const mcBtn = document.createElement('button'); mcBtn.className = 'mcTileBtn';
       mcBtn.textContent = builder.mc === code ? '主人公' : '設主人公';
       mcBtn.disabled = builder.mc === code;
       mcBtn.addEventListener('click', function () {
         if (!builder.counts[code]) builder.counts[code] = 1;
         builder.mc = code; builderDirty = true; renderBuilder();
       });
-      row.appendChild(mcBtn);
+      tile.appendChild(mcBtn);
     }
-    row.appendChild(countBtns(code));
-    pool.appendChild(row);
+    tile.appendChild(countBtns(code));
+    pool.appendChild(tile);
   });
   if (!codes.length) pool.innerHTML = '<p class="hint">沒有符合條件的卡，換個關鍵字或放寬篩選。</p>';
+  $('bMore').classList.toggle('hidden', codes.length <= builderShown);
 
-  /* legality */
+  /* 合法性 */
   const mcCard = builder.mc ? DATA.cards[builder.mc] : null;
   const mcOk = !!mcCard && builder.counts[builder.mc] > 0 && Number(mcCard.deployCost) === 1;
   const lines = [
     [v.total >= D.MIN_DECK_SIZE, '總數 ' + v.total + ' 張（至少 ' + D.MIN_DECK_SIZE + ' 張，無上限）'],
     [v.sameNameViolations.length === 0, v.sameNameViolations.length
       ? '同名超標：' + v.sameNameViolations.map(function (g) { return '「' + g.name + '」' + g.count + '張（上限' + g.limit + '）'; }).join('、')
-      : '同名卡皆未超上限（預設' + D.MAX_SAME_NAME + '張，deckLimit 例外卡不限/依標示；同名＝完整卡名含稱號）'],
+      : '同名卡皆未超上限（預設' + D.MAX_SAME_NAME + '張，例外卡不限/依標示）'],
     [mcOk, mcOk ? '主人公：' + (mcCard.name_zh || mcCard.name_en) + '（' + builder.mc + '，費用1）'
       : '主人公未選定（須選牌組內出撃費用1的卡）'],
   ];
   $('bLegality').innerHTML =
-    '<div class="' + (v.ok ? 'legal' : 'illegal') + '">' + (v.ok ? '✓ 合法牌組，可存檔對戰' : '✗ 尚未合法（可先存草稿，修正後才能對戰）') + '</div>' +
+    '<div class="' + (v.ok ? 'legal' : 'illegal') + '">' +
+    (v.ok ? '牌組組合合法，可以對戰。' : '牌組尚未合法（可先存草稿，修正後才能對戰）') + '</div>' +
     lines.map(function (l) { return '<div class="' + (l[0] ? 'okLine' : 'badLine') + '">' + (l[0] ? '✓ ' : '✗ ') + esc(l[1]) + '</div>'; }).join('');
 
-  /* MC select */
+  /* 主人公選單 */
   const mcSel = $('bMc'); mcSel.innerHTML = '';
   const candidates = D.mcCandidates(DATA.cards, def);
   const ph = document.createElement('option');
@@ -1547,7 +1807,22 @@ function renderBuilder() {
   });
   mcSel.value = builder.mc && candidates.includes(builder.mc) ? builder.mc : '';
 
-  /* current deck list */
+  /* 費用曲線直條圖 */
+  const curve = D.costCurve(DATA.cards, def);
+  const maxCount = Math.max(1, ...curve.bars.map(function (b) { return b.count; }), curve.xCount);
+  let curveHtml = '<div class="curveChart">';
+  curve.bars.forEach(function (b) {
+    curveHtml += '<div class="curveBar"><div class="curveCount">' + b.count + '</div>' +
+      '<div class="curveFill" style="height:' + (b.count ? Math.max(4, Math.round(b.count / maxCount * 72)) : 0) + 'px"></div>' +
+      '<div class="curveLabel">' + b.cost + '</div></div>';
+  });
+  if (curve.xCount) curveHtml += '<div class="curveBar"><div class="curveCount">' + curve.xCount + '</div>' +
+    '<div class="curveFill" style="height:' + Math.max(4, Math.round(curve.xCount / maxCount * 72)) + 'px"></div>' +
+    '<div class="curveLabel">X</div></div>';
+  $('bCurve').innerHTML = curveHtml + '</div>';
+
+  /* 右側牌組清單：小圖+卡名+卡號數值+ - 張數 +（懸停大圖、點開完整資訊） */
+  $('bDeckTitle').textContent = '牌組 ' + v.total + ' / ' + D.MIN_DECK_SIZE;
   const deckBox = $('bDeck'); deckBox.innerHTML = '';
   const sorted = def.cards.slice().sort(function (a, b) {
     const ca = DATA.cards[a.code] || {}, cb = DATA.cards[b.code] || {};
@@ -1557,51 +1832,38 @@ function renderBuilder() {
   sorted.forEach(function (e) {
     const c = DATA.cards[e.code] || {};
     const row = document.createElement('div'); row.className = 'deckRow';
-    row.appendChild(cardEl(e.code, { mini: true, detailTarget: 'builderDetail' }));
+    row.appendChild(cardEl(e.code, { mini: true, detailTarget: 'builderDetail',
+      modalOnClick: true, builderModal: true }));
     const info = document.createElement('div'); info.className = 'deckInfo';
     info.innerHTML = '<div class="pname">' + esc(c.name_zh || c.name_en || e.code) +
       (builder.mc === e.code ? ' <span class="mcBadge">主人公</span>' : '') + '</div>' +
       '<div class="pmeta">' + esc(cardMetaLine(c, e.code)) + '</div>';
-    info.addEventListener('mouseenter', function () { showDetail(e.code, 'builderDetail'); });
+    bindHover(info, e.code);
+    info.addEventListener('click', function () { openCardModal(e.code, { builder: true }); });
     row.appendChild(info);
-    if (Number(c.deployCost) === 1 && builder.mc !== e.code) {
-      const mcBtn = document.createElement('button'); mcBtn.textContent = '設主人公';
-      mcBtn.addEventListener('click', function () { builder.mc = e.code; builderDirty = true; renderBuilder(); });
-      row.appendChild(mcBtn);
-    }
     row.appendChild(countBtns(e.code));
     deckBox.appendChild(row);
   });
-  if (!sorted.length) deckBox.innerHTML = '<p class="hint">牌組是空的，從左邊卡池按「＋」加入，或載入起始牌組範本。</p>';
+  if (!sorted.length) deckBox.innerHTML = '<p class="hint">牌組是空的，從左邊卡表按「＋」加入，或右上牌組選擇讀檔。</p>';
 
-  renderSavedDecks();
+  renderDeckSelect();
 }
-function renderSavedDecks() {
-  const box = $('bSaved'); box.innerHTML = '';
-  if (!customDecks.length) { box.innerHTML = '<p class="hint">尚無已存牌組。</p>'; return; }
-  customDecks.forEach(function (d) {
-    const v = D.validateDeck(DATA.cards, d);
-    const mcCard = d.mc ? DATA.cards[d.mc] : null;
-    const row = document.createElement('div'); row.className = 'savedRow';
-    const info = document.createElement('div');
-    info.innerHTML = '<span class="sname">' + esc(d.name || '未命名') + '</span> ' +
-      '<span class="smeta">' + D.totalCount(d) + '張・主人公 ' + esc(mcCard ? (mcCard.name_zh || mcCard.name_en) : '未選') +
-      '・' + (v.ok ? '合法' : '未合法') + '</span>';
-    const btns = document.createElement('span'); btns.className = 'countBtns';
-    const load = document.createElement('button'); load.textContent = '載入編輯';
-    load.addEventListener('click', function () { setBuilderFromDef(d, true); builderDirty = false; renderBuilder(); builderMsg('已載入「' + (d.name || '未命名') + '」編輯。'); });
-    const del = document.createElement('button'); del.textContent = '刪除';
-    del.addEventListener('click', function () {
-      if (!confirm('刪除自訂牌組「' + (d.name || '未命名') + '」？')) return;
-      customDecks = customDecks.filter(function (x) { return x.id !== d.id; });
-      if (builder.id === d.id) builder.id = null;
-      persistCustomDecks(); refreshDeckSelects(true); renderBuilder();
-      builderMsg('已刪除「' + (d.name || '未命名') + '」。');
-    });
-    btns.append(load, del);
-    row.append(info, btns);
-    box.appendChild(row);
+function renderDeckSelect() {
+  const sel = $('bDeckSelect'); if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = '';
+  DATA.decks.forEach(function (d) {
+    const o = document.createElement('option');
+    o.value = d.id; o.textContent = d.id + ' ' + (d.name_zh || d.name_en);
+    sel.appendChild(o);
   });
+  customDecks.forEach(function (d) {
+    const o = document.createElement('option');
+    o.value = 'custom:' + d.id;
+    o.textContent = '自訂：' + (d.name || '未命名') + '（' + D.totalCount(d) + '張）';
+    sel.appendChild(o);
+  });
+  if (prev && Array.from(sel.options).some(function (o) { return o.value === prev; })) sel.value = prev;
 }
 function initBuilder() {
   const opts = D.filterOptions(DATA.cards);
@@ -1615,19 +1877,24 @@ function initBuilder() {
     });
   }
   fill('bColor', opts.colors, '全部顏色');
-  fill('bCost', opts.costs, '全部費用', function (n) { return '費用' + n; });
-  fill('bSeries', opts.series, '全部系列');
-  fill('bRange', opts.ranges, '全部射程', function (r) { return '射程' + r; });
-  const tpl = $('bTemplate'); tpl.innerHTML = '';
-  DATA.decks.forEach(function (d) {
-    const o = document.createElement('option');
-    o.value = d.id; o.textContent = d.id + ' ' + (d.name_zh || d.name_en);
-    tpl.appendChild(o);
+  fill('bCost', opts.costs, '全部費用', function (n) { return '費用 ' + n; });
+  fill('bSeries', opts.series, '全部彈數');
+  fill('bRange', opts.ranges, '全部射程', function (r) { return '射程 ' + r; });
+  fill('bType', opts.types, '全部職業');
+  fill('bAffinity', opts.affinities, '全部屬性', affinityLabel);
+  fill('bSkillType', opts.skillTypes, '全部技能類型', function (s) { return '[' + s + ']'; });
+  ['bNameQuery', 'bEffectQuery', 'bType', 'bCost', 'bRange', 'bSkillType', 'bSeries',
+   'bColor', 'bAffinity', 'bAttackMin', 'bSupportMin', 'bSort'].forEach(function (id) {
+    $(id).addEventListener('input', function () { builderShown = 120; renderBuilder(); });
+    $(id).addEventListener('change', function () { builderShown = 120; renderBuilder(); });
   });
-  ['bQuery', 'bColor', 'bCost', 'bSeries', 'bRange'].forEach(function (id) {
-    $(id).addEventListener('input', renderBuilder);
-    $(id).addEventListener('change', renderBuilder);
+  $('bClearFilters').addEventListener('click', function () {
+    ['bNameQuery', 'bEffectQuery', 'bAttackMin', 'bSupportMin'].forEach(function (id) { $(id).value = ''; });
+    ['bType', 'bCost', 'bRange', 'bSkillType', 'bSeries', 'bColor', 'bAffinity']
+      .forEach(function (id) { $(id).value = 'all'; });
+    $('bSort').value = 'code'; builderShown = 120; renderBuilder();
   });
+  $('bMore').addEventListener('click', function () { builderShown += 240; renderBuilder(); });
   $('bName').addEventListener('input', function () { builder.name = $('bName').value; builderDirty = true; const dh = $('builderDirtyHint'); if (dh) dh.textContent = '組牌器有未存檔修改：對戰將使用目前組的牌組（須合法）。'; });
   $('bMc').addEventListener('change', function () { builder.mc = $('bMc').value || null; builderDirty = true; renderBuilder(); });
   $('bNew').addEventListener('click', function () {
@@ -1636,15 +1903,31 @@ function initBuilder() {
   });
   $('bClear').addEventListener('click', function () {
     builder.counts = {}; builder.mc = null; builderDirty = true; renderBuilder();
-    builderMsg('已清空卡片（名稱保留）。');
+    builderMsg('已清空卡片（名稱保留）。'); toast('已清空牌組卡片。');
   });
-  $('bLoadTemplate').addEventListener('click', function () {
-    const d = deckById($('bTemplate').value);
-    setBuilderFromDef({ name: (d.name_zh || d.id) + ' 改', mc: d.mc, cards: d.cards }, false); builderDirty = true; renderBuilder();
-    builderMsg('已載入 ' + d.id + ' 為範本，改完記得存檔。');
+  $('bLoadDeck').addEventListener('click', function () {
+    const v = $('bDeckSelect').value;
+    const def = selectionDef(v);
+    const isCustom = v.indexOf('custom:') === 0;
+    setBuilderFromDef(isCustom ? def
+      : { name: (def.name || v) + ' 改', mc: def.mc, cards: def.cards }, isCustom);
+    builderDirty = !isCustom; renderBuilder();
+    builderMsg('已讀檔「' + (def.name || v) + '」' + (isCustom ? '編輯。' : '為範本，改完記得存檔。'));
+    toast('已載入牌組「' + (def.name || v) + '」。');
+  });
+  $('bDeleteDeck').addEventListener('click', function () {
+    const v = $('bDeckSelect').value;
+    if (v.indexOf('custom:') !== 0) { builderMsg('起始牌組不能刪除；請先選一副自訂牌組。'); return; }
+    const d = customDecks.find(function (x) { return x.id === v.slice(7); });
+    if (!d || !confirm('刪除自訂牌組「' + (d.name || '未命名') + '」？')) return;
+    customDecks = customDecks.filter(function (x) { return x.id !== d.id; });
+    if (builder.id === d.id) builder.id = null;
+    persistCustomDecks(); refreshDeckSelects(true); renderBuilder();
+    builderMsg('已刪除「' + (d.name || '未命名') + '」。');
   });
   $('bSave').addEventListener('click', function () {
-    builder.name = $('bName').value.trim() || '未命名自訂牌組';
+    builder.name = $('bName').value.trim();
+    if (!builder.name) { builderMsg('⚠ 請先輸入牌組名稱。'); toast('請先輸入牌組名稱。'); return; }
     $('bName').value = builder.name;
     const def = builderDef();
     const structural = D.validateDeck(DATA.cards, def, { allowDraft: true });
@@ -1663,6 +1946,30 @@ function initBuilder() {
     const v = D.validateDeck(DATA.cards, def);
     builderMsg('已存檔「' + def.name + '」（' + D.totalCount(def) + '張）' +
       (v.ok ? '，合法牌組，已選為你的牌組，可直接開始對戰。' : '，但尚未合法：' + v.errors.join('；')));
+    toast('已儲存牌組「' + def.name + '」。');
+  });
+  $('bExportJson').addEventListener('click', function () {
+    builder.name = $('bName').value.trim();
+    const blob = new Blob([D.exportDeckJSON(builderDef())], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (builder.name || 'fecipher-deck') + '.json';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    builderMsg('已匯出牌組 JSON。'); toast('已匯出牌組 JSON。');
+  });
+  $('bImportJson').addEventListener('click', function () { $('bImportFile').click(); });
+  $('bImportFile').addEventListener('change', function () {
+    const file = $('bImportFile').files[0]; if (!file) return;
+    file.text().then(function (text) {
+      const r = D.importDeckJSON(text, DATA.cards);
+      if (!r.ok) { builderMsg('⚠ 匯入失敗，未載入：' + r.errors.join('；')); toast('匯入失敗：' + r.errors[0]); return; }
+      setBuilderFromDef(r.deck, false); builderDirty = true; renderBuilder();
+      builderMsg('已匯入牌組「' + (r.deck.name || '未命名') + '」（' + D.totalCount(r.deck) + '張），請確認後存檔。' +
+        (r.validation && !r.validation.ok ? ' 合法性提醒：' + r.validation.errors.join('；') : ''));
+      toast('已匯入牌組「' + (r.deck.name || '未命名') + '」。');
+    }).catch(function (e) { builderMsg('⚠ 匯入失敗：' + e.message); });
+    $('bImportFile').value = '';
   });
   $('bExport').addEventListener('click', function () {
     builder.name = $('bName').value.trim();
@@ -1674,7 +1981,7 @@ function initBuilder() {
     $('bCode').select();
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText($('bCode').value).then(
-        function () { builderMsg('牌組碼已複製到剪貼簿。'); },
+        function () { builderMsg('牌組碼已複製到剪貼簿。'); toast('牌組碼已複製。'); },
         function () { builderMsg('複製失敗，請自行複製文字框內容。'); });
     } else builderMsg('已選取牌組碼，請按 Ctrl+C 複製。');
   });
@@ -1685,7 +1992,19 @@ function initBuilder() {
     const notes = r.warnings.concat(r.validation && !r.validation.ok ? ['合法性提醒：' + r.validation.errors.join('；')] : []);
     builderMsg('已匯入牌組碼（' + D.totalCount(r.deck) + '張），請確認後存檔。' + (notes.length ? ' ' + notes.join('；') : ''));
   });
-  loadBuilderFromSelection(); // 大廳預設顯示目前選的牌組，直接可組
+  // 目前牌組自動保存還原（比照哥吉拉 saveCurrent）；無草稿才載入選的牌組
+  let restored = false;
+  try {
+    const raw = localStorage.getItem('fecipher.builderDraft.v1');
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (d && Array.isArray(d.cards) && d.cards.length &&
+          d.cards.every(function (e) { return DATA.cards[e.code]; })) {
+        setBuilderFromDef(d, false); builderDirty = true; restored = true;
+      }
+    }
+  } catch (e) {}
+  if (!restored) loadBuilderFromSelection(); // 大廳預設顯示目前選的牌組，直接可組
 }
 
 loadData().then(wire).catch(function (e) {

@@ -3292,5 +3292,55 @@ section('phase6.2: dynamic [起] / bond possession / alt cost choice', function 
 });
 
 
+/* ---- phase6.4 組牌器比照哥吉拉：兩排搜尋/JSON/費用曲線/UI id ---- */
+section('phase6.4 builder godzilla parity', function () {
+  const Deck = require('../js/deck.js');
+  const fs2 = require('fs'), path2 = require('path');
+  const cards = JSON.parse(fs2.readFileSync(path2.join(__dirname, '..', 'data', 'cards.json'), 'utf8'));
+  t('phase6.4 filter name only', Deck.filterCards(cards, { name: '馬爾斯' }).length > 0 &&
+    Deck.filterCards(cards, { name: '馬爾斯' }).every(function (c) {
+      return (cards[c].name_zh + cards[c].name_en + cards[c].unit).indexOf('馬爾斯') >= 0 ||
+        /Marth/i.test(cards[c].name_en + cards[c].unit); }));
+  t('phase6.4 filter effect only', Deck.filterCards(cards, { effect: '抽1張' }).length > 0);
+  t('phase6.4 filter type/affinity/skillType',
+    Deck.filterCards(cards, { type: 'Lord' }).length > 0 &&
+    Deck.filterCards(cards, { affinity: 'Sword' }).length > 0 &&
+    Deck.filterCards(cards, { skillType: '起' }).length > 1000);
+  t('phase6.4 filter attack/support min',
+    Deck.filterCards(cards, { attackMin: 80 }).every(function (c) { return cards[c].attack >= 80; }) &&
+    Deck.filterCards(cards, { supportMin: 30 }).every(function (c) { return cards[c].support >= 30; }));
+  const byAtk = Deck.filterCards(cards, { sort: 'attack' });
+  t('phase6.4 sort attack desc', cards[byAtk[0]].attack >= cards[byAtk[10]].attack);
+  const opts = Deck.filterOptions(cards);
+  t('phase6.4 filterOptions types/affinities/skillTypes',
+    opts.types.length > 50 && opts.affinities.includes('Sword') && opts.skillTypes.includes('起'));
+  const curve = Deck.costCurve(cards, { cards: [{ code: 'B01-003ST', count: 4 }] });
+  t('phase6.4 costCurve', curve.bars[1].count === 4 && curve.xCount === 0);
+  const json = Deck.exportDeckJSON({ name: '測試', mc: 'B01-003ST',
+    cards: [{ code: 'B01-003ST', count: 4 }] });
+  const back = Deck.importDeckJSON(json, cards);
+  t('phase6.4 JSON export/import roundtrip', back.ok && back.deck.name === '測試' &&
+    back.deck.mc === 'B01-003ST' && back.deck.cards[0].count === 4);
+  t('phase6.4 JSON import rejects unknown card',
+    !Deck.importDeckJSON('{"name":"x","cards":[{"code":"ZZZ-999XX","count":1}]}', cards).ok);
+  t('phase6.4 JSON import rejects garbage', !Deck.importDeckJSON('not json', cards).ok);
+  // UI id 對照：ui.js 引用的 builder/modal id 在 index.html 存在
+  const html = fs2.readFileSync(path2.join(__dirname, '..', 'index.html'), 'utf8');
+  const ui = fs2.readFileSync(path2.join(__dirname, '..', 'js', 'ui.js'), 'utf8');
+  const ids = ['bNameQuery','bEffectQuery','bType','bCost','bRange','bSkillType','bSeries',
+    'bColor','bAffinity','bAttackMin','bSupportMin','bSort','bClearFilters','bPool',
+    'bMore','bName','bSave','bExportJson','bImportJson','bImportFile','bClear',
+    'bDeckSelect','bLoadDeck','bCurve','bDeck','cardModalBg','cardModal',
+    'hoverPreview','toast','copyRoomCode','choiceReturnRow','returnChoiceBtn'];
+  t('phase6.4 builder/modal ids present in index.html',
+    ids.every(function (id) { return html.indexOf('id="' + id + '"') >= 0; }),
+    ids.filter(function (id) { return html.indexOf('id="' + id + '"') < 0; }).join(','));
+  t('phase6.4 ui has hover/modal/zone/stack viewers',
+    ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
+      .every(function (fn) { return ui.indexOf(fn) >= 0; }));
+  t('phase6.4 version 6.4', html.indexOf('v6.4') >= 0 && html.indexOf('?v=6.4') >= 0);
+});
+
+
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>聖火降魔錄 Cipher — 網頁對戰</title>
-<link rel="stylesheet" href="css/style.css?v=6.3">
+<link rel="stylesheet" href="css/style.css?v=6.4">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
 <header>
   <div class="brand">
-    <h1>聖火降魔錄 <span>Cipher</span> <span class="version">v6.3</span></h1>
+    <h1>聖火降魔錄 <span>Cipher</span> <span class="version">v6.4</span></h1>
     <div id="statusBar">載入資料中…</div>
   </div>
   <nav id="topNav" aria-label="對戰入口">
@@ -18,6 +18,7 @@
     <button id="startAiVsAi">AI 觀戰</button>
     <button id="hostBtn">開房間</button>
     <span id="roomCodeOut" class="roomCode" title="房間碼"></span>
+    <button id="copyRoomCode" class="hidden">複製邀請碼</button>
     <input id="joinCode" inputmode="numeric" maxlength="4" placeholder="0000" aria-label="4位數房間碼">
     <button id="joinBtn" class="primary">連線加入</button>
   </nav>
@@ -38,51 +39,69 @@
   </div>
 
   <section id="builder">
-    <h2>卡表組牌</h2>
-    <p class="hint">一進大廳直接組牌：左邊搜尋全卡池加減張數，右邊是目前牌組。對戰使用目前選的牌組；組牌器有未存檔修改時，對戰改用目前組的牌組（須合法）。牌組至少50張（無上限）、同名卡（完整卡名，含稱號）最多4張、主人公須為牌組內出撃費用1的卡。P2P 開房間/連線加入也在右上角，用同一副你的牌組。</p>
     <div class="builderGrid">
-      <div class="builderCol">
-        <div class="builderFilters">
-          <input id="bQuery" type="search" placeholder="搜尋：卡名 / 卡號 / 效果關鍵字（如 [起]、抽牌、Falchion）">
-          <label>顏色 <select id="bColor"></select></label>
-          <label>出撃費用 <select id="bCost"></select></label>
-          <label>系列 <select id="bSeries"></select></label>
-          <label>射程 <select id="bRange"></select></label>
+      <div class="builderCol builderMain">
+        <h2 id="poolTitle">卡表（全部 2587 組）</h2>
+        <p class="hint">一進畫面就是卡表。同名異圖放在一起，用 1 / 2 / 3 按鈕切換圖片。點圖片跳出完整資訊，滑鼠移上去有大圖跟效果。卡片下方的 - / + 直接調整右側牌組數量（數量可直接輸入）。牌組至少50張（無上限）、同名最多4張、主人公須為牌組內出撃費用1的卡。</p>
+        <div class="filters" id="filtersRow1">
+          <label class="fld">卡名<input id="bNameQuery" type="text" placeholder="中文或英文卡名、卡號"></label>
+          <label class="fld">效果<input id="bEffectQuery" type="text" placeholder="中文或英文效果文字"></label>
+          <label class="fld">職業<select id="bType"></select></label>
+          <label class="fld">出撃費用<select id="bCost"></select></label>
+          <label class="fld">射程<select id="bRange"></select></label>
+          <label class="fld">技能類型<select id="bSkillType"></select></label>
+          <label class="fld">系列彈數<select id="bSeries"></select></label>
+          <label class="fld">顏色<select id="bColor"></select></label>
+        </div>
+        <div class="filters" id="filtersRow2">
+          <label class="fld">屬性<select id="bAffinity"></select></label>
+          <label class="fld">戰鬥力 ≥<input id="bAttackMin" type="number" min="0" step="10" placeholder="例如 70"></label>
+          <label class="fld">支援力 ≥<input id="bSupportMin" type="number" min="0" step="10" placeholder="例如 20"></label>
+          <label class="fld">排序<select id="bSort">
+            <option value="code">卡號</option><option value="cost">出撃費用</option>
+            <option value="attack">戰鬥力</option><option value="support">支援力</option>
+            <option value="name">卡名</option></select></label>
+          <button id="bClearFilters">清除搜尋</button>
         </div>
         <p class="hint" id="bPoolCount"></p>
-        <div id="bPool" class="builderPool"></div>
+        <div id="bPool" class="cardGrid"></div>
+        <div class="row"><button id="bMore" class="hidden">載入更多</button></div>
       </div>
-      <div class="builderCol">
-        <div id="builderDetail"><p class="hint">懸停卡片顯示放大卡與完整效果文（中英）。</p></div>
-      </div>
-      <div class="builderCol">
-        <label class="builderName">牌組名稱 <input id="bName" placeholder="我的自訂牌組"></label>
-        <div id="bLegality"></div>
-        <label class="builderName">主人公（牌組內費用1）
-          <select id="bMc"></select>
-        </label>
-        <div id="bDeck" class="builderDeck"></div>
+      <aside class="deckPanel" id="deckPanel">
+        <h2>牌組</h2>
+        <label class="fld">牌組名稱<input id="bName" type="text" placeholder="我的自訂牌組"></label>
         <div class="row">
-          <button id="bSave" class="primary">存檔（本機）</button>
+          <button id="bSave" class="saveBtn">存檔</button>
+          <button id="bExportJson">匯出 JSON</button>
+          <button id="bImportJson">匯入 JSON</button>
+          <input type="file" id="bImportFile" accept=".json,application/json" class="hidden">
+          <button id="bClear">清空</button>
+        </div>
+        <label class="fld">牌組選擇<select id="bDeckSelect"></select></label>
+        <div class="row">
+          <button id="bLoadDeck">讀檔</button>
           <button id="bNew">新增空白</button>
-          <button id="bClear">清空卡片</button>
+          <button id="bDeleteDeck">刪除已存</button>
         </div>
-        <div class="row">
-          <select id="bTemplate"></select>
-          <button id="bLoadTemplate">以起始牌組為範本載入</button>
-        </div>
-        <h3>已存自訂牌組</h3>
-        <div id="bSaved"></div>
-        <h3>匯出 / 匯入牌組碼</h3>
-        <textarea id="bCode" rows="8" placeholder="牌組碼（純文字）：主人公與每張卡的張數。匯出後可複製分享；貼上後按匯入。"></textarea>
-        <div class="row">
-          <button id="bExport">匯出牌組碼</button>
-          <button id="bCopyCode">複製</button>
-          <button id="bImport">匯入牌組碼</button>
-        </div>
+        <div id="bLegality"></div>
+        <label class="fld">主人公（牌組內費用1）<select id="bMc"></select></label>
+        <h3>費用曲線（出撃費用分布）</h3>
+        <div id="bCurve"></div>
+        <h3 id="bDeckTitle">牌組 0 / 50</h3>
+        <div id="bDeck" class="builderDeck"></div>
+        <details class="deckCodeBox">
+          <summary>匯出 / 匯入牌組碼（文字）</summary>
+          <textarea id="bCode" rows="6" placeholder="牌組碼（純文字）：主人公與每張卡的張數。匯出後可複製分享；貼上後按匯入。"></textarea>
+          <div class="row">
+            <button id="bExport">匯出牌組碼</button>
+            <button id="bCopyCode">複製</button>
+            <button id="bImport">匯入牌組碼</button>
+          </div>
+        </details>
         <p class="hint" id="bMsg"></p>
-      </div>
+      </aside>
     </div>
+    <div id="builderDetail" class="hidden"></div>
   </section>
 
   <details class="helpBox">
@@ -109,7 +128,14 @@
       <div id="oppAreaInner" class="areaInner"></div>
     </section>
     <section id="centerBar">
+      <div id="choiceReturnRow" class="hidden"><button id="returnChoiceBtn">回到效果選擇</button></div>
       <div id="phaseInfo"></div>
+      <ol class="phaseList" aria-label="回合階段">
+        <li class="phaseBadge" data-phase="bond">絆</li>
+        <li class="phaseBadge" data-phase="deploy">出撃</li>
+        <li class="phaseBadge" data-phase="action">行動</li>
+        <li class="phaseBadge" data-phase="ended">結束</li>
+      </ol>
       <div id="prompt"></div>
       <div id="actionBtns"></div>
     </section>
@@ -133,10 +159,13 @@
   </aside>
 </main>
 
-<script src="js/engine.js?v=6.3"></script>
-<script src="js/deck.js"></script>
-<script src="js/ai.js"></script>
-<script src="js/p2p.js"></script>
-<script src="js/ui.js?v=6.3"></script>
+<div id="cardModalBg" class="modalBg"><div class="modal" id="cardModal"></div></div>
+<div id="hoverPreview"></div>
+<div id="toast"></div>
+<script src="js/engine.js?v=6.4"></script>
+<script src="js/deck.js?v=6.4"></script>
+<script src="js/ai.js?v=6.4"></script>
+<script src="js/p2p.js?v=6.4"></script>
+<script src="js/ui.js?v=6.4"></script>
 </body>
 </html>
