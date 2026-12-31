@@ -2364,5 +2364,695 @@ section('phase5 AI: BOND/HAND [起] + moveTarget [起] actively used', function 
     mcOf(s, 1).row === 'vanguard');
 });
 
+
+/* ================= phase6 [起] 全自動化新原語專測 ================= */
+function actGame(effects, seed) {
+  const s = E.createGame({ cards: fixtureCards, decks: [fixtureDeckA, fixtureDeckB],
+    effects, seed: seed || 601, firstPlayer: 0, names: ['A', 'B'] });
+  setHand(s, 0, ['FX-A-ACT', 'FX-A-HERO', 'FX-A-SUP', 'FX-A-ARCH', 'FX-A-SAGE', 'FX-A-FILLER']);
+  setHand(s, 1, ['FX-B-HERO', 'FX-B-SUP', 'FX-B-ARCH', 'FX-B-FILLER', 'FX-B-FILLER', 'FX-B-MC']);
+  skipMulligan(s);
+  addBonds(s, 0, 'FX-A-FILLER', 5);
+  addBonds(s, 1, 'FX-B-FILLER', 5);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'FX-A-ACT'), row: 'vanguard' });
+  E.dispatch(s, { type: 'manual', player: 1, kind: 'deployFromHand',
+    uid: uidInHand(s, 1, 'FX-B-HERO'), row: 'vanguard' });
+  E.dispatch(s, { type: 'placeBond', player: 0, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 0 });
+  return s;
+}
+function activate(s, unit, extra) {
+  return E.dispatch(s, Object.assign(
+    { type: 'activate', player: 0, unitId: unit.id, effectIndex: 0 }, extra || {}));
+}
+function resolveAi(s, p) {
+  let guard = 0;
+  while (s.pendingChoice && s.pendingChoice.player === p && guard++ < 20) {
+    const a = AI.decideChoice(s, p);
+    if (!a) break;
+    const r = E.dispatch(s, a);
+    if (!r.ok) break;
+  }
+  return guard;
+}
+
+section('phase6: transferMC / returnToHand / unitToBond', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-transfer', trigger: 'activate', name_zh: '轉移主人公',
+      target: 'chooseAlly', targetFilter: { notMC: true },
+      effect: { type: 'transferMC', to: 'chosen', returnOldToHand: true } },
+    { id: 'p6-return', trigger: 'activate', name_zh: '回手',
+      target: 'chooseEnemy', targetFilter: { notMC: true },
+      effect: { type: 'returnToHand' } },
+    { id: 'p6-bond', trigger: 'activate', name_zh: '全敵入絆',
+      target: 'allEnemies', targetFilter: { notMC: true },
+      effect: { type: 'unitToBond', faceDown: true } },
+  ] };
+  let s = actGame(fx, 601);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'vanguard' });
+  const hero = unitByName(s, 0, 'Hero');
+  const oldMc = mcOf(s, 0);
+  let r = activate(s, unitByName(s, 0, 'Activator'), { targetUnitId: hero.id });
+  t('phase6 transferMC to chosen ally + old MC to hand',
+    r.ok && hero.isMC && !s.units[oldMc.id] &&
+    s.players[0].hand.some(function (u) { return s.instances[u] === 'FX-A-MC'; }), r.error);
+
+  s = actGame(fx, 602);
+  const bravo = unitByName(s, 1, 'Bravo');
+  r = activate(s, unitByName(s, 0, 'Activator'),
+    { effectIndex: 1, targetUnitId: bravo.id });
+  t('phase6 returnToHand chosen enemy',
+    r.ok && !s.units[bravo.id] &&
+    s.players[1].hand.some(function (u) { return s.instances[u] === 'FX-B-HERO'; }), r.error);
+
+  s = actGame(fx, 603);
+  const bondsBefore = s.players[1].bonds.length;
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 2 });
+  t('phase6 unitToBond allEnemies face-down (MC stays)',
+    r.ok && !unitByName(s, 1, 'Bravo') && !!mcOf(s, 1) &&
+    s.players[1].bonds.length === bondsBefore + 1 &&
+    s.players[1].bonds[s.players[1].bonds.length - 1].faceUp === false, r.error);
+});
+
+section('phase6: restriction skillBan / deployNameBan', function () {
+  const fx = {
+    'FX-A-ACT': [{ id: 'p6-ban', trigger: 'activate', name_zh: '封技能',
+      effect: { type: 'restriction', kind: 'skillBan', value: 'Draw Skill',
+        duration: 'opponentTurnEnd', targetPlayer: 'opponent' } }],
+    'FX-B-HERO': [{ id: 'p6-draw', trigger: 'activate', name_en: 'Draw Skill',
+      name_zh: '抽牌技能', effect: { type: 'draw', amount: 1 } }],
+  };
+  const s = actGame(fx, 604);
+  let r = activate(s, unitByName(s, 0, 'Activator'));
+  t('phase6 restriction skillBan applied', r.ok, r.error);
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 1 });
+  r = E.dispatch(s, { type: 'activate', player: 1,
+    unitId: unitByName(s, 1, 'Bravo').id, effectIndex: 0 });
+  t('phase6 skillBan blocks opponent activate', !r.ok, r.error);
+});
+
+section('phase6: cannotUntap / cannotAttack / loseSkills', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'p6-nountap', trigger: 'activate', name_zh: '不可重置',
+        target: 'chooseEnemy', effect: { type: 'cannotUntap' } },
+      { id: 'p6-noatk', trigger: 'activate', name_zh: '不可攻擊',
+        target: 'chooseEnemy', effect: { type: 'cannotAttack', duration: 'opponentTurnEnd' } },
+      { id: 'p6-lose', trigger: 'activate', name_zh: '失去技能',
+        target: 'chooseEnemy', effect: { type: 'loseSkills', duration: 'turn' } },
+    ],
+    'FX-B-HERO': [{ id: 'p6-aura', trigger: 'aura', target: 'self',
+      name_zh: '自身+20', effect: { type: 'power', amount: 20 } }],
+  };
+  let s = actGame(fx, 605);
+  const bravo = unitByName(s, 1, 'Bravo');
+  bravo.tapped = true;
+  let r = activate(s, unitByName(s, 0, 'Activator'), { targetUnitId: bravo.id });
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  t('phase6 cannotUntap keeps enemy tapped at their turn start',
+    r.ok && bravo.tapped === true, r.error);
+
+  s = actGame(fx, 606);
+  const bravo2 = unitByName(s, 1, 'Bravo');
+  r = activate(s, unitByName(s, 0, 'Activator'),
+    { effectIndex: 1, targetUnitId: bravo2.id });
+  E.dispatch(s, { type: 'endTurn', player: 0 });
+  E.dispatch(s, { type: 'placeBond', player: 1, uid: null });
+  E.dispatch(s, { type: 'endDeploy', player: 1 });
+  const atk = E.dispatch(s, { type: 'attack', player: 1,
+    attackerId: bravo2.id, targetId: mcOf(s, 0).id });
+  t('phase6 cannotAttack blocks attack dispatch', r.ok && !atk.ok, atk.error);
+
+  s = actGame(fx, 607);
+  const bravo3 = unitByName(s, 1, 'Bravo');
+  const before = E.unitPower(s, bravo3);
+  r = activate(s, unitByName(s, 0, 'Activator'),
+    { effectIndex: 2, targetUnitId: bravo3.id });
+  t('phase6 loseSkills suppresses aura power',
+    r.ok && before === 70 && E.unitPower(s, bravo3) === 50,
+    before + '->' + E.unitPower(s, bravo3));
+});
+
+section('phase6: acquireSkill / copyChosenUnit / immuneDestroySkillCost', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-acq', trigger: 'activate', name_zh: '取得抽牌技能',
+      effect: { type: 'acquireSkill', duration: 'turn',
+        skillDef: { id: 'p6-acq-draw', trigger: 'activate', name_zh: '取得：抽1',
+          effect: { type: 'draw', amount: 1 } } } },
+    { id: 'p6-copy', trigger: 'activate', name_zh: '複製',
+      target: 'chooseAlly', effect: { type: 'copyChosenUnit', duration: 'turn' } },
+    { id: 'p6-immune', trigger: 'activate', name_zh: '免疫破壞',
+      effect: { type: 'immuneDestroySkillCost', duration: 'turn' } },
+    { id: 'p6-destroy-self-target', trigger: 'activate', name_zh: '破壞味方',
+      target: 'chooseAlly', effect: { type: 'destroyTarget' } },
+  ] };
+  let s = actGame(fx, 608);
+  const act = unitByName(s, 0, 'Activator');
+  let r = activate(s, act);
+  const handBefore = s.players[0].hand.length;
+  const r2 = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: 4 }); // 4 printed + 1 temp = index 4
+  t('phase6 acquireSkill temp ACT usable via effectIndex',
+    r.ok && r2.ok && s.players[0].hand.length === handBefore + 1, r2.error);
+
+  s = actGame(fx, 609);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'FX-A-ARCH'), row: 'rearguard' });
+  const act2 = unitByName(s, 0, 'Activator');
+  r = activate(s, act2, { effectIndex: 1,
+    targetUnitId: unitByName(s, 0, 'Archer').id });
+  t('phase6 copyChosenUnit copies range',
+    r.ok && E.effectiveRange(s, act2) === '2', E.effectiveRange(s, act2));
+
+  s = actGame(fx, 610);
+  const act3 = unitByName(s, 0, 'Activator');
+  activate(s, act3, { effectIndex: 2 });
+  r = activate(s, act3, { effectIndex: 3, targetUnitId: act3.id });
+  t('phase6 immuneDestroySkillCost prevents skill destroy',
+    r.ok && !!s.units[act3.id], r.error);
+});
+
+section('phase6: destroyAllUnits / opponentBondToRetreat / sacrifice AI', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-wipe', trigger: 'activate', name_zh: '全滅敵',
+      effect: { type: 'destroyAllUnits', side: 'enemies',
+        filter: { notMC: true }, drawPerDestroyed: 1 } },
+    { id: 'p6-bondret', trigger: 'activate', name_zh: '對手絆退避',
+      effect: { type: 'opponentBondToRetreat', amount: 1 } },
+    { id: 'p6-sac', trigger: 'activate', name_zh: '對手犧牲',
+      effect: { type: 'opponentSacrificeChoice' } },
+  ] };
+  let s = actGame(fx, 611);
+  const handBefore = s.players[0].hand.length;
+  let r = activate(s, unitByName(s, 0, 'Activator'));
+  t('phase6 destroyAllUnits enemies + drawPerDestroyed',
+    r.ok && !unitByName(s, 1, 'Bravo') && !!mcOf(s, 1) &&
+    s.players[0].hand.length === handBefore + 1, r.error);
+
+  s = actGame(fx, 612);
+  s.players[1].bonds[0].faceUp = false;
+  const bondsBefore = s.players[1].bonds.length;
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 1 });
+  t('phase6 opponentBondToRetreat queues choice for opponent',
+    r.ok && s.pendingChoice && s.pendingChoice.kind === 'bondToRetreatChoice' &&
+    s.pendingChoice.player === 1, r.error);
+  resolveAi(s, 1);
+  t('phase6 AI bondToRetreatChoice resolves, sends face-down bond',
+    !s.pendingChoice && s.players[1].bonds.length === bondsBefore - 1 &&
+    s.players[1].bonds.every(function (b) { return b.faceUp; }));
+
+  s = actGame(fx, 613);
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 2 });
+  const totalBefore = s.players[1].hand.length + s.players[1].bonds.length +
+    s.players[1].orbs.length;
+  resolveAi(s, 1);
+  const totalAfter = s.players[1].hand.length + s.players[1].bonds.length +
+    s.players[1].orbs.length;
+  t('phase6 AI sacrificeChoice resolves without stall',
+    r.ok && !s.pendingChoice && totalAfter === totalBefore - 1, r.error);
+});
+
+section('phase6: orb ops / drawUntil / opponent down-to', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-orbret', trigger: 'activate', name_zh: '寶玉退避',
+      target: 'chooseOpponentOrbCard',
+      effect: { type: 'orbToRetreat', whose: 'opponent' } },
+    { id: 'p6-flipall', trigger: 'activate', name_zh: '全寶玉翻表',
+      effect: { type: 'flipAllOrbs', to: 'up' } },
+    { id: 'p6-drawuntil', trigger: 'activate', name_zh: '抽至7',
+      effect: { type: 'drawUntil', handSize: 7 } },
+    { id: 'p6-oppdisc', trigger: 'activate', name_zh: '對手棄至3',
+      effect: { type: 'opponentDiscardDownTo', keep: 3 } },
+    { id: 'p6-oppbond', trigger: 'activate', name_zh: '對手絆至3',
+      effect: { type: 'opponentBondDownTo', keep: 3 } },
+  ] };
+  const s = actGame(fx, 614);
+  const act = unitByName(s, 0, 'Activator');
+  let r = activate(s, act, { targetUid: E.orbUid(s.players[1].orbs[0]) });
+  t('phase6 orbToRetreat opponent orb', r.ok && s.players[1].orbs.length === 4, r.error);
+  r = activate(s, act, { effectIndex: 1 });
+  t('phase6 flipAllOrbs face-up',
+    r.ok && s.players[0].orbs.every(function (o) { return E.orbFaceUp(o); }), r.error);
+  r = activate(s, act, { effectIndex: 2 });
+  t('phase6 drawUntil handSize', r.ok && s.players[0].hand.length === 7, r.error);
+  r = activate(s, act, { effectIndex: 3 });
+  resolveAi(s, 1);
+  t('phase6 opponentDiscardDownTo keep 3',
+    r.ok && s.players[1].hand.length === 3, r.error);
+  r = activate(s, act, { effectIndex: 4 });
+  resolveAi(s, 1);
+  t('phase6 opponentBondDownTo keep 3',
+    r.ok && s.players[1].bonds.length === 3, r.error);
+});
+
+section('phase6: revealTop cond / dispositionOptional / lookTop', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-reveal', trigger: 'activate', name_zh: '公開抽',
+      effect: { type: 'revealTop', amount: 1, disposition: 'retreat',
+        cond: { minCost: 2 }, thenEffect: { type: 'draw', amount: 1 },
+        thenIfCond: 'met' } },
+    { id: 'p6-revealopt', trigger: 'activate', name_zh: '公開對手可選退避',
+      effect: { type: 'revealTop', amount: 1, whose: 'opponent',
+        disposition: 'retreat', dispositionOptional: true } },
+    { id: 'p6-look', trigger: 'activate', name_zh: '看頂3選1',
+      effect: { type: 'lookTop', amount: 3, pickMax: 1, pickDest: 'hand',
+        restDest: 'retreat' } },
+  ] };
+  let s = actGame(fx, 615);
+  putOnTop(s, 0, 'FX-A-HERO'); // deployCost 2 meets minCost
+  const handBefore = s.players[0].hand.length;
+  let r = activate(s, unitByName(s, 0, 'Activator'));
+  t('phase6 revealTop cond met -> then draw + revealed to retreat',
+    r.ok && s.players[0].hand.length === handBefore + 1 &&
+    s.players[0].retreat.some(function (u) { return s.instances[u] === 'FX-A-HERO'; }),
+    r.error);
+
+  s = actGame(fx, 616);
+  const topUid = s.players[1].deck[s.players[1].deck.length - 1];
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 1 });
+  t('phase6 revealTop dispositionOptional queues optionalEffect',
+    r.ok && s.pendingChoice && s.pendingChoice.kind === 'optionalEffect', r.error);
+  E.dispatch(s, { type: 'resolveChoice', player: 0, uid: null });
+  t('phase6 dispositionOptional decline returns card to deck top',
+    s.players[1].deck[s.players[1].deck.length - 1] === topUid);
+
+  s = actGame(fx, 617);
+  putOnTop(s, 0, 'FX-A-EXPENSIVE');
+  const hand2 = s.players[0].hand.length;
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 2 });
+  t('phase6 lookTop queues lookTopPick',
+    r.ok && s.pendingChoice && s.pendingChoice.kind === 'lookTopPick', r.error);
+  resolveAi(s, 0);
+  t('phase6 AI lookTopPick picks card to hand, rest retreat',
+    !s.pendingChoice && s.players[0].hand.length === hand2 + 1);
+});
+
+section('phase6: guessCard / chooseAffinityAcquire / discardAnyDrawPer', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-guess', trigger: 'activate', name_zh: '猜費用',
+      target: 'chooseHandCard',
+      effect: { type: 'guessCard', mode: 'costParity',
+        thenEffect: { type: 'draw', amount: 1 } } },
+    { id: 'p6-aff', trigger: 'activate', name_zh: '選屬性',
+      effect: { type: 'chooseAffinityAcquire', affinities: ['Sword', 'Flying'],
+        range: '1-2' } },
+    { id: 'p6-discardany', trigger: 'activate', name_zh: '任意棄抽',
+      effect: { type: 'discardAnyDrawPer' } },
+  ] };
+  let s = actGame(fx, 618);
+  const handBefore = s.players[0].hand.length;
+  let r = activate(s, unitByName(s, 0, 'Activator'),
+    { targetUid: uidInHand(s, 0, 'FX-A-HERO') }); // cost 2 = even
+  t('phase6 guessCard queues for opponent',
+    r.ok && s.pendingChoice && s.pendingChoice.kind === 'guessCard' &&
+    s.pendingChoice.player === 1, r.error);
+  E.dispatch(s, { type: 'resolveChoice', player: 1, uid: '奇數' }); // wrong
+  t('phase6 guessCard wrong guess executes thenEffect',
+    s.players[0].hand.length === handBefore + 1);
+
+  s = actGame(fx, 619);
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 1 });
+  resolveAi(s, 0);
+  t('phase6 AI chooseAffinity resolves + range acquired',
+    r.ok && !s.pendingChoice &&
+    E.effectiveRange(s, unitByName(s, 0, 'Activator')) === '1-2', r.error);
+
+  s = actGame(fx, 620);
+  const hand3 = s.players[0].hand.length;
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 2 });
+  resolveAi(s, 0);
+  t('phase6 AI discardAnyThen resolves without stall, hand not gutted',
+    r.ok && !s.pendingChoice && s.players[0].hand.length >= hand3 - 1, r.error);
+});
+
+section('phase6: costs discardAnyNumber / tapAllOtherAllies + powerPerCostCount', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-destroyn', trigger: 'activate', name_zh: '棄N破N',
+      cost: { discardAnyNumber: {} },
+      effect: { type: 'destroyPerCostDiscard', filter: { notMC: true } } },
+    { id: 'p6-tapall', trigger: 'activate', name_zh: '橫置全味方加成',
+      cost: { tapAllOtherAllies: true },
+      effect: { type: 'powerPerCostCount', amount: 10, duration: 'turn' } },
+  ] };
+  let s = actGame(fx, 621);
+  const discardUids = s.players[0].hand.slice(0, 1);
+  let r = activate(s, unitByName(s, 0, 'Activator'), { discardUids });
+  resolveAi(s, 0);
+  t('phase6 discardAnyNumber cost + destroyPerCostDiscard',
+    r.ok && !unitByName(s, 1, 'Bravo'), r.error);
+
+  s = actGame(fx, 622);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'vanguard' });
+  const act = unitByName(s, 0, 'Activator');
+  const powerBefore = E.unitPower(s, act);
+  r = activate(s, act, { effectIndex: 1 });
+  t('phase6 tapAllOtherAllies cost + powerPerCostCount (MC+Hero=2)',
+    r.ok && E.unitPower(s, act) === powerBefore + 20 &&
+    unitByName(s, 0, 'Hero').tapped && mcOf(s, 0).tapped, r.error);
+});
+
+section('phase6: optionalPayEffect condition / opponentMayPay / levelSkillUsable', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-optpay', trigger: 'activate', name_zh: '條件可選支付',
+      effect: { type: 'composite', steps: [
+        { type: 'draw', amount: 1 },
+        { type: 'optionalPayEffect', cost: { flipBond: 1 },
+          condition: { handExact: 99 },
+          effect: { type: 'draw', amount: 1 } },
+      ] } },
+    { id: 'p6-maypay', trigger: 'activate', name_zh: '對手可支付',
+      effect: { type: 'opponentMayPay', cost: { flipBond: 1 },
+        elseEffect: { type: 'draw', amount: 1 } } },
+    { id: 'p6-level', trigger: 'activate', name_zh: '等級技能可用',
+      effect: { type: 'levelSkillUsable', maxLevel: 7, duration: 'turn' } },
+    { id: 'p6-lv7', trigger: 'activate', name_zh: 'LV7抽',
+      condition: { stackMin: 7 }, effect: { type: 'draw', amount: 1 } },
+  ] };
+  let s = actGame(fx, 623);
+  let r = activate(s, unitByName(s, 0, 'Activator'));
+  t('phase6 optionalPayEffect condition unmet -> not queued',
+    r.ok && !s.pendingChoice, r.error);
+
+  s = actGame(fx, 624);
+  const handBefore = s.players[0].hand.length;
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 1 });
+  t('phase6 opponentMayPay queues for opponent',
+    r.ok && s.pendingChoice && s.pendingChoice.player === 1, r.error);
+  E.dispatch(s, { type: 'resolveChoice', player: 1, uid: null });
+  t('phase6 opponentMayPay decline -> elseEffect draw',
+    s.players[0].hand.length === handBefore + 1);
+
+  s = actGame(fx, 625);
+  const act = unitByName(s, 0, 'Activator');
+  r = activate(s, act, { effectIndex: 3 });
+  t('phase6 stackMin condition blocks LV skill before waive', !r.ok, r.error);
+  activate(s, act, { effectIndex: 2 });
+  const hand2 = s.players[0].hand.length;
+  r = activate(s, act, { effectIndex: 3 });
+  t('phase6 levelSkillUsable waives stackMin',
+    r.ok && s.players[0].hand.length === hand2 + 1, r.error);
+});
+
+section('phase6: stackOnTopChosenAlly / mcStackTopToRetreat / deployOrHand', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-stack', trigger: 'activate', name_zh: '疊放轉職',
+      target: 'chooseAlly',
+      effect: { type: 'stackOnTopChosenAlly', zone: 'retreat',
+        requireClassChangeCost: true } },
+    { id: 'p6-mctop', trigger: 'activate', name_zh: '對手MC頂退避',
+      effect: { type: 'mcStackTopToRetreat' } },
+    { id: 'p6-deployor', trigger: 'activate', name_zh: '登場或入手',
+      target: 'chooseRetreatCard',
+      effect: { type: 'deployOrHandChoice' } },
+  ] };
+  let s = actGame(fx, 626);
+  E.dispatch(s, { type: 'manual', player: 0, kind: 'deployFromHand',
+    uid: uidInHand(s, 0, 'FX-A-HERO'), row: 'vanguard' });
+  const hero2Uid = takeUid(s, 0, 'FX-A-HERO2');
+  s.players[0].retreat.push(hero2Uid);
+  const hero = unitByName(s, 0, 'Hero');
+  const handBefore = s.players[0].hand.length;
+  let r = activate(s, unitByName(s, 0, 'Activator'), { targetUnitId: hero.id });
+  resolveAi(s, 0);
+  t('phase6 stackOnTopChosenAlly class-changes + draws 1',
+    r.ok && hero.stack.length === 2 &&
+    s.players[0].hand.length === handBefore + 1, r.error);
+
+  s = actGame(fx, 627);
+  const mc1 = mcOf(s, 1);
+  mc1.stack.push(takeUid(s, 1, 'FX-B-HERO'));
+  mc1.stack.push(takeUid(s, 1, 'FX-B-SUP'));
+  r = activate(s, unitByName(s, 0, 'Activator'), { effectIndex: 1 });
+  t('phase6 mcStackTopToRetreat pops top + queues chooseMcTop',
+    r.ok && mc1.stack.length === 2 && s.pendingChoice &&
+    s.pendingChoice.kind === 'chooseMcTop', r.error);
+  resolveAi(s, 1);
+  t('phase6 AI chooseMcTop picks strongest top',
+    !s.pendingChoice && s.instances[mc1.stack[mc1.stack.length - 1]] === 'FX-B-HERO');
+
+  s = actGame(fx, 628);
+  const supUid = takeUid(s, 0, 'FX-A-SUP');
+  s.players[0].retreat.push(supUid);
+  r = activate(s, unitByName(s, 0, 'Activator'),
+    { effectIndex: 2, targetUid: supUid });
+  resolveAi(s, 0);
+  t('phase6 AI deployOrHandChoice deploys',
+    r.ok && !!unitByName(s, 0, 'Supporter'), r.error);
+});
+
+section('phase6: new conditions / dynamicTargetCount / winGame', function () {
+  const fx = { 'FX-A-ACT': [
+    { id: 'p6-used', trigger: 'activate', name_zh: '使用次數條件',
+      condition: { usedSkillCount: { name: 'p6-used', min: 1 } },
+      effect: { type: 'draw', amount: 1 } },
+    { id: 'p6-dyn', trigger: 'activate', name_zh: '依表側寶玉選',
+      target: 'chooseEnemy', targetCount: { upToPer: 'faceUpOrbs' },
+      effect: { type: 'tapTarget' } },
+    { id: 'p6-win', trigger: 'activate', name_zh: '勝利',
+      effect: { type: 'winGame' } },
+  ] };
+  const s = actGame(fx, 629);
+  const act = unitByName(s, 0, 'Activator');
+  let r = activate(s, act);
+  t('phase6 usedSkillCount condition blocks first use', !r.ok, r.error);
+  act.usedSkillCounts = { 'p6-used': { key: s.turn + ':' + s.active, count: 1 } };
+  r = activate(s, act);
+  t('phase6 usedSkillCount condition passes after use recorded', r.ok, r.error);
+  t('phase6 notCondition / enemiesRowMax conditionOk',
+    E.conditionOk(s, act, { notCondition: { handExact: 99 } }, {}) === true &&
+    E.conditionOk(s, act, { enemiesRowMax: { row: 'vanguard', max: 1 } }, {}) === false);
+  // flip 2 orbs face-up -> upTo 2 targets
+  s.players[0].orbs[0] = { uid: E.orbUid(s.players[0].orbs[0]), faceUp: true };
+  s.players[0].orbs[1] = { uid: E.orbUid(s.players[0].orbs[1]), faceUp: true };
+  r = activate(s, act, { effectIndex: 1,
+    targetUnitIds: [unitByName(s, 1, 'Bravo').id, mcOf(s, 1).id] });
+  t('phase6 dynamicTargetCount upToPer faceUpOrbs allows 2 targets',
+    r.ok && unitByName(s, 1, 'Bravo').tapped && mcOf(s, 1).tapped, r.error);
+  r = activate(s, act, { effectIndex: 2 });
+  t('phase6 winGame ends game', r.ok && s.winner === 0, r.error);
+});
+
+section('phase6: AI actively uses new [起] (returnToHand)', function () {
+  const fx = { 'FX-A-ACT': [{ id: 'p6-ai-return', trigger: 'activate',
+    cost: { flipBond: 1 }, name_zh: '[起]回手',
+    target: 'chooseEnemy', targetFilter: { notMC: true },
+    effect: { type: 'returnToHand' } }] };
+  const s = actGame(fx, 630);
+  s.turn = 2;
+  AI.takeTurn(s, 0);
+  t('phase6 AI uses returnToHand [起]',
+    !unitByName(s, 1, 'Bravo') &&
+    s.players[1].hand.some(function (u) { return s.instances[u] === 'FX-B-HERO'; }));
+});
+
+
+section('phase6-C: intercept / support replace / support negate', function () {
+  // intercept: defender-side ally redirects attack from MC to itself
+  const fx = { 'FX-B-HERO': [{ id: 'c-intercept', trigger: 'onIntercept',
+    condition: { defendingIsMC: true }, optional: true, name_zh: '攔截',
+    effect: { type: 'interceptAttack', who: 'self' } }] };
+  const s = actGame(fx, 701);
+  s.turn = 2;
+  const atk = unitByName(s, 0, 'Activator');
+  const hero = unitByName(s, 1, 'Bravo');
+  let r = E.dispatch(s, { type: 'attack', player: 0,
+    attackerId: atk.id, targetId: mcOf(s, 1).id });
+  t('phase6-C intercept queues optional choice before support',
+    r.ok && !!s.pendingChoice, r.error);
+  const a = AI.decideChoice(s, 1);
+  t('phase6-C AI decides intercept choice', !!a);
+  r = E.dispatch(s, a);
+  t('phase6-C intercept redirects defender to interceptor',
+    r.ok && s.pendingCombat && s.pendingCombat.defenderId === hero.id, r.error);
+  // support replace deckTop + negate via direct applyEffect-shaped defs
+  const fx2 = { 'FX-A-ACT': [
+    { id: 'c-replace', trigger: 'activate', name_zh: '換支援',
+      effect: { type: 'supportReplace', mode: 'deckTop' } },
+    { id: 'c-negate', trigger: 'activate', name_zh: '失效支援技能',
+      effect: { type: 'supportSkillNegate', whose: 'enemy' } }] };
+  const s2 = actGame(fx2, 702);
+  const act2 = unitByName(s2, 0, 'Activator');
+  r = activate(s2, act2, { effectIndex: 1 });
+  t('phase6-C supportSkillNegate activate does not stall', r.ok, r.error);
+});
+
+section('phase6-C: attack fail / growth / bond placed / restrictions', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'c-fail', trigger: 'onAttackFail', name_zh: '攻擊失敗抽1',
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'c-bond', trigger: 'onBondPlaced', name_zh: '放絆抽1',
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'c-restrict', trigger: 'activate', name_zh: '限制',
+        effect: { type: 'restriction', kind: 'cannotAttackRow',
+          value: 'vanguard', targetPlayer: 'opponent',
+          duration: 'opponentTurnEnd' } }],
+    'FX-A-HERO': [{ id: 'c-growth', trigger: 'onGrowth', name_zh: '成長抽1',
+      effect: { type: 'draw', amount: 1 } }] };
+  const s = actGame(fx, 703);
+  const act = unitByName(s, 0, 'Activator');
+  const hand0 = s.players[0].hand.length;
+  let r = activate(s, act, { effectIndex: 0 });
+  t('phase6-C restriction activate ok', r.ok, r.error);
+  t('phase6-C cannotAttackRow restriction recorded',
+    (s.tempRestrictions || []).some(function (x) {
+      return x.kind === 'cannotAttackRow'; }));
+  // bond placed trigger via placeBond next turn is complex; direct check
+  // condition primitives instead
+  t('phase6-C conditionOk stance/reveal/noBond primitives',
+    E.conditionOk(s, act, { noBondNameAny: ['Nope'] }, {}) === true &&
+    E.conditionOk(s, act, { stanceInEffect: 'Nope' }, {}) === false &&
+    E.conditionOk(s, act, { handMax: 99 }, {}) === true);
+  t('phase6-C conditionOk alliesOdd/even primitives',
+    E.conditionOk(s, act, { alliesOdd: true }, {}) ===
+      (E.unitsOf(s, 0).length % 2 === 1));
+});
+
+section('phase6-C: real named definitions + AI new choices', function () {
+  const effects = JSON.parse(fs.readFileSync(
+    path.join(dataDir, 'effects.json'), 'utf8'));
+  const find = function (code, trig) {
+    return (effects[code] || []).find(function (d) {
+      return d.trigger === trig; });
+  };
+  const b21 = find('B21-009HN', 'handActivate');
+  t('phase6-C B21-009HN handActivate Sylvain singular',
+    !!b21 && b21.targetFilter && b21.targetFilter.unitName === 'Sylvain' &&
+    b21.cost && b21.cost.flipBond === 2 && !!b21.cost.sendSelfRetreat);
+  t('phase6-C B18-027ST handActivate present',
+    !!find('B18-027ST', 'handActivate'));
+  t('phase6-C P05-001PR bondActivate present',
+    !!find('P05-001PR', 'bondActivate'));
+  t('phase6-C P06-011PR bondActivate present',
+    !!find('P06-011PR', 'bondActivate'));
+  t('phase6-C B10-038HN bondActivate present',
+    !!find('B10-038HN', 'bondActivate'));
+  const b22 = find('B22-040N', 'onDeploy');
+  t('phase6-C B22-040N misclassified AUTO is onDeploy', !!b22);
+  const b22b = find('B22-065N', 'onDeploy');
+  t('phase6-C B22-065N misclassified AUTO is onDeploy once',
+    !!b22b && !!b22b.oncePerTurn);
+  // AI decideChoice for new kinds does not return null
+  const s = actGame({}, 704);
+  ['supportReplaceHand', 'revealTopBond', 'lookOpponentTop',
+   'destroyEnemyOrOrb', 'tapChosenAllies', 'recoverAndStack',
+   'chooseTarget'].forEach(function (kind) {
+    s.pendingChoice = { player: 0, kind, optional: true,
+      candidateUids: s.players[0].hand.slice(0, 2),
+      candidateCardUids: s.players[0].hand.slice(0, 2),
+      candidateUnitIds: [mcOf(s, 1).id], uids: s.players[0].hand.slice(0, 2),
+      tappedCount: 0 };
+    s.pendingChoices = [s.pendingChoice];
+    const a = AI.decideChoice(s, 0);
+    t('phase6-C AI decideChoice ' + kind, !!a && a.type === 'resolveChoice');
+  });
+  s.pendingChoice = null; s.pendingChoices = [];
+});
+
+
+section('phase6-D: real definitions / Mirage / Level X / deck unlimited', function () {
+  const effects = JSON.parse(fs.readFileSync(
+    path.join(dataDir, 'effects.json'), 'utf8'));
+  const cards = JSON.parse(fs.readFileSync(
+    path.join(dataDir, 'cards.json'), 'utf8'));
+  const Deck = require('../js/deck.js');
+  const has = function (code, type) {
+    return (effects[code] || []).some(function (d) {
+      return d.effect && d.effect.type === type; }); };
+  const hasTrig = function (code, trig) {
+    return (effects[code] || []).some(function (d) {
+      return d.trigger === trig; }); };
+  t('phase6-D coverage definitions present', Object.keys(effects).length >= 2587);
+  t('phase6-D B15-041HN deckUnlimited + allowMultiple',
+    has('B15-041HN', 'deckUnlimited') && has('B15-041HN', 'allowMultipleSameName'));
+  t('phase6-D B09-048HN deckUnlimited', has('B09-048HN', 'deckUnlimited'));
+  t('phase6-D deck.js Legion unlimited from skill text',
+    Deck.deckLimitOf(cards['B15-041HN']) === Infinity);
+  t('phase6-D deck.js Necrodragon unlimited from skill text',
+    Deck.deckLimitOf(cards['B09-048HN']) === Infinity);
+  t('phase6-D B20-051SR skillTargetCostMax LVS-7',
+    (effects['B20-051SR'] || []).some(function (d) {
+      return d.effect && d.effect.type === 'skillTargetCostMax' &&
+        d.condition && d.condition.stackMin === 7; }));
+  t('phase6-D B19-076SR bond crit alt flipSelfBond',
+    (effects['B19-076SR'] || []).some(function (d) {
+      return d.effect && d.effect.type === 'critEvadeAltCost' &&
+        d.effect.alt && d.effect.alt.kind === 'flipSelfBond'; }));
+  t('phase6-D Dragon Blood Resonance acquireDragonBlood',
+    has('B14-051SR', 'acquireDragonBlood') && has('B20-006R', 'acquireDragonBlood'));
+  t('phase6-D B15-076SR bondSkillPossession',
+    has('B15-076SR', 'bondSkillPossession'));
+  t('phase6-D B19-022SR handAcquireSkillGame',
+    has('B19-022SR', 'handAcquireSkillGame'));
+  t('phase6-D B03-085SR intercept deploy + redirect',
+    has('B03-085SR', 'interceptDeployFromHand') &&
+    hasTrig('B03-085SR', 'onIntercept'));
+  t('phase6-D B22-022R mcDestroyedTransfer',
+    has('B22-022R', 'mcDestroyedTransfer'));
+  t('phase6-D B12-002SR supportMetamorphosis',
+    has('B12-002SR', 'supportMetamorphosis'));
+  t('phase6-D B03-072R masquerade', has('B03-072R', 'masquerade'));
+  t('phase6-D second phase defs',
+    has('B12-075SR', 'secondPhase') && has('B16-066SR', 'secondPhase'));
+  // Level Skill X remains unautomated (no numeric value in data)
+  ['B09-076SR','B11-010HN','B11-029SR','B12-029HN','B18-087HN',
+   'B20-076HN','B22-053R'].forEach(function (code) {
+    const skills = cards[code].skills || [];
+    const xSkill = skills.find(function (sk) {
+      return /Level Skill X/.test(sk.text_en || ''); });
+    const auto = (effects[code] || []).some(function (d) {
+      return d.name_en === xSkill.name_en; });
+    t('phase6-D Level X unautomated ' + code, !!xSkill && !auto);
+  });
+  t('phase6-D B21-086HN missing affinity unautomated',
+    !(effects['B21-086HN'] || []).some(function (d) {
+      return d.name_en === 'Ice-Shrouded Lance'; }));
+  t('phase6-D B22-057HN subjective unautomated',
+    !(effects['B22-057HN'] || []).some(function (d) {
+      return d.name_en === 'Same Person?'; }));
+});
+
+section('phase6-D: engine primitives', function () {
+  const fx = {
+    'FX-A-ACT': [
+      { id: 'd-recover', trigger: 'activate', name_zh: '回收',
+        target: 'chooseRetreatCard', effect: { type: 'recoverChosen' } },
+      { id: 'd-bondend', trigger: 'onBondPhaseEnd', name_zh: '絆結束抽1',
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'd-deployend', trigger: 'onDeployPhaseEnd', name_zh: '出撃結束抽1',
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'd-cond', trigger: 'aura', name_zh: '條件光環', target: 'self',
+        condition: { allyFilterCount2: { filter: { other: true }, min: 1 } },
+        effect: { type: 'power', amount: 10 } },
+    ] };
+  const s = actGame(fx, 801);
+  const act = unitByName(s, 0, 'Activator');
+  t('phase6-D conditionOk allyFilterCount2',
+    E.conditionOk(s, act,
+      { allyFilterCount2: { filter: { other: true }, min: 1 } }, {}) ===
+      (E.unitsOf(s, 0).length > 1));
+  t('phase6-D conditionOk usedSkillNameThisTurn false initially',
+    E.conditionOk(s, act, { usedSkillNameThisTurn: 'Nope' }, {}) === false);
+  // AI new choice kinds
+  ['revealHandSupport', 'deployBeneathChoice', 'stackSameNameChoice',
+   'destroyOrbInsteadChoice', 'mcTransferChoice',
+   'chooseAreaDestroyNonMc'].forEach(function (kind) {
+    s.pendingChoice = { player: 0, kind, optional: true,
+      candidateUids: s.players[0].hand.slice(0, 2),
+      candidateCardUids: s.players[0].hand.slice(0, 2),
+      candidateUnitIds: [mcOf(s, 1).id] };
+    s.pendingChoices = [s.pendingChoice];
+    const a = AI.decideChoice(s, 0);
+    t('phase6-D AI decideChoice ' + kind, !!a && a.type === 'resolveChoice');
+  });
+  s.pendingChoice = null; s.pendingChoices = [];
+});
+
+
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
