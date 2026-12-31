@@ -384,12 +384,19 @@ function printingBarEl(code, onChange) {
   });
   return bar;
 }
-/* 滑鼠移上立即大圖+效果：浮動預覽跟隨游標、螢幕放得下最大、不遮游標下方選項
-   （預覽 pointer-events:none 且依游標位置翻邊）。觸控裝置不顯示（點開視窗）。 */
+/* 滑鼠移上立即大圖+效果：寬螢幕左右兩欄，左卡圖最高 96dvh、右中文詳情可捲；
+   依被懸停元素的位置選較寬的一側固定靠邊顯示，尺寸只用該側剩餘寬度，
+   因此不遮住正在懸停／選擇的卡或選項。窄螢幕改上下排列。觸控裝置不顯示。 */
 let hoverCode = null;
+let hoverAnchor = null;
 function showHover(code, ev) {
   if (!window.matchMedia || !window.matchMedia('(hover:hover)').matches) return;
   const hp = $('hoverPreview'); if (!hp || !DATA.cards[code]) return;
+  if (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) {
+    hoverAnchor = ev.currentTarget.getBoundingClientRect();
+  } else if (ev) {
+    hoverAnchor = { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY };
+  }
   if (hoverCode !== code) {
     hoverCode = code;
     hp.innerHTML = '';
@@ -409,17 +416,43 @@ function showHover(code, ev) {
   moveHover(ev);
 }
 function moveHover(ev) {
-  const hp = $('hoverPreview'); if (!hp || hp.style.display === 'none' || !ev) return;
-  const pad = 14, w = hp.offsetWidth, h = hp.offsetHeight;
-  let x = ev.clientX + pad, y = ev.clientY + pad;
-  if (x + w > window.innerWidth - 8) x = ev.clientX - w - pad;
-  if (y + h > window.innerHeight - 8) y = window.innerHeight - h - 8;
-  hp.style.left = Math.max(8, x) + 'px';
-  hp.style.top = Math.max(8, y) + 'px';
+  const hp = $('hoverPreview'); if (!hp || hp.style.display === 'none') return;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const margin = 8, pad = 14;
+  const stacked = vw <= 760 || (vh > vw && vw <= 1000);
+  hp.classList.toggle('stacked', stacked);
+  if (stacked) {
+    hp.style.removeProperty('--hoverCardH');
+    hp.style.removeProperty('--hoverDetailW');
+    const w = hp.offsetWidth, h = hp.offsetHeight;
+    hp.style.left = Math.max(margin, (vw - w) / 2) + 'px';
+    hp.style.top = Math.max(margin, (vh - h) / 2) + 'px';
+    return;
+  }
+  const anchor = hoverAnchor || (ev
+    ? { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY }
+    : { left: vw / 2, right: vw / 2, top: vh / 2, bottom: vh / 2 });
+  const roomRight = vw - anchor.right - pad - margin;
+  const roomLeft = anchor.left - pad - margin;
+  const onRight = roomRight >= roomLeft;
+  const room = Math.max(320, onRight ? roomRight : roomLeft);
+  const detailW = room >= 760 ? (vw >= 1600 ? 360 : 320)
+    : (room >= 620 ? 300 : (room >= 520 ? 260 : 220));
+  const chromeW = 28; // padding 8*2 + gap 12
+  const maxCardH = vh * 0.96;
+  const cardW = Math.max(120, Math.min(maxCardH * 63 / 88, room - detailW - chromeW));
+  const cardH = Math.min(maxCardH, cardW * 88 / 63);
+  hp.style.setProperty('--hoverCardH', cardH + 'px');
+  hp.style.setProperty('--hoverDetailW', detailW + 'px');
+  const w = hp.offsetWidth, h = hp.offsetHeight;
+  const x = onRight ? anchor.right + pad : anchor.left - pad - w;
+  hp.style.left = Math.min(Math.max(margin, x), Math.max(margin, vw - w - margin)) + 'px';
+  hp.style.top = Math.max(margin, (vh - h) / 2) + 'px';
 }
 function hideHover() {
   const hp = $('hoverPreview'); if (hp) hp.style.display = 'none';
   hoverCode = null;
+  hoverAnchor = null;
 }
 function bindHover(el, code) {
   el.addEventListener('mouseenter', function (ev) { showHover(code, ev); });
@@ -434,18 +467,22 @@ function openCardModal(code, opts) {
   hideHover();
   const bg = $('cardModalBg'), modal = $('cardModal');
   modal.innerHTML = '';
-  const head = document.createElement('div'); head.className = 'choiceHead';
-  head.innerHTML = '<h2>' + esc(c.name_zh || c.name_en || code) + '</h2>';
+  modal.classList.add('cardModalLarge');
+  const head = document.createElement('div'); head.className = 'choiceHead cardModalHead';
+  head.innerHTML = '<h2>' + esc(c.name_zh || code) + '</h2>';
   const close = document.createElement('button'); close.textContent = '關閉 ✕';
   close.addEventListener('click', closeCardModal);
   head.appendChild(close); modal.appendChild(head);
   const grid = document.createElement('div'); grid.className = 'cardDetailGrid';
-  const left = document.createElement('div');
+  const left = document.createElement('div'); left.className = 'cardModalArt';
   left.appendChild(cardEl(code, { big: true, noHover: true }));
+  grid.appendChild(left);
+  const right = document.createElement('div'); right.className = 'cardModalDetail';
+  const controls = document.createElement('div'); controls.className = 'cardModalControls';
   const bar = printingBarEl(code, function () { openCardModal(code, opts); });
-  if (bar) left.appendChild(bar);
+  if (bar) controls.appendChild(bar);
   if (opts.builder) {
-    left.appendChild(countBtns(code, function () { openCardModal(code, opts); }));
+    controls.appendChild(countBtns(code, function () { openCardModal(code, opts); }));
     if (Number(c.deployCost) === 1) {
       const mcBtn = document.createElement('button');
       mcBtn.textContent = builder.mc === code ? '主人公' : '設主人公';
@@ -454,11 +491,12 @@ function openCardModal(code, opts) {
         if (!builder.counts[code]) builder.counts[code] = 1;
         builder.mc = code; builderDirty = true; renderBuilder(); openCardModal(code, opts);
       });
-      left.appendChild(mcBtn);
+      controls.appendChild(mcBtn);
     }
   }
-  grid.appendChild(left);
-  const right = document.createElement('div'); right.innerHTML = detailHtml(code);
+  if (controls.childNodes.length) right.appendChild(controls);
+  const detail = document.createElement('div'); detail.innerHTML = detailHtml(code);
+  right.appendChild(detail);
   grid.appendChild(right);
   modal.appendChild(grid);
   bg.classList.add('open');
@@ -468,6 +506,7 @@ function closeCardModal() { $('cardModalBg').classList.remove('open'); }
 function openZoneModal(title, uids) {
   hideHover();
   const bg = $('cardModalBg'), modal = $('cardModal');
+  modal.classList.remove('cardModalLarge');
   modal.innerHTML = '';
   const head = document.createElement('div'); head.className = 'choiceHead';
   head.innerHTML = '<h2>' + esc(title) + '（' + uids.length + '張）</h2>';
@@ -494,6 +533,7 @@ function openZoneModal(title, uids) {
 function openStackModal(unit) {
   hideHover();
   const bg = $('cardModalBg'), modal = $('cardModal');
+  modal.classList.remove('cardModalLarge');
   modal.innerHTML = '';
   const head = document.createElement('div'); head.className = 'choiceHead';
   head.innerHTML = '<h2>' + esc(E.unitName(state, unit)) + ' 的疊卡（共' + unit.stack.length + '張）</h2>';

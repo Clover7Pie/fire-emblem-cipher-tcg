@@ -3338,7 +3338,7 @@ section('phase6.4 builder godzilla parity', function () {
   t('phase6.4 ui has hover/modal/zone/stack viewers',
     ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
       .every(function (fn) { return ui.indexOf(fn) >= 0; }));
-  t('phase6.6 version 6.6', html.indexOf('v6.6') >= 0 && html.indexOf('?v=6.6') >= 0);
+  t('phase6.7 version 6.7', html.indexOf('v6.7') >= 0 && html.indexOf('?v=6.7') >= 0);
 });
 
 
@@ -3364,6 +3364,34 @@ section('phase6.6 opp mc clipping fix', function () {
   t('phase6.6 unitRow padding within min-height budget',
     css.indexOf('.unitRow{padding:.3rem .35rem .35rem}') >= 0);
 });
+
+section('phase6.7 max-size hover/modal', function () {
+  const fs = require('fs'), path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'js', 'ui.js'), 'utf8');
+  t('phase6.7 hover two-column card up to 96dvh + scrollable detail',
+    css.indexOf('#hoverPreview{flex-direction:row') >= 0 &&
+    css.indexOf('var(--hoverCardH,96dvh)') >= 0 &&
+    css.indexOf('#hoverPreview .hoverEffect{width:var(--hoverDetailW,340px)') >= 0 &&
+    css.indexOf('overflow-y:auto') >= 0);
+  t('phase6.7 hover sizes from wider side of anchor (does not cover hovered option)',
+    ui.indexOf('hoverAnchor = ev.currentTarget.getBoundingClientRect()') >= 0 &&
+    ui.indexOf('const roomRight = vw - anchor.right - pad - margin') >= 0 &&
+    ui.indexOf('const roomLeft = anchor.left - pad - margin') >= 0 &&
+    ui.indexOf("hp.style.setProperty('--hoverCardH', cardH + 'px')") >= 0);
+  t('phase6.7 hover stacked on narrow/portrait',
+    ui.indexOf("hp.classList.toggle('stacked', stacked)") >= 0 &&
+    css.indexOf('#hoverPreview.stacked{flex-direction:column') >= 0);
+  t('phase6.7 card modal near-fullscreen two-column, detail scrolls',
+    ui.indexOf("modal.classList.add('cardModalLarge')") >= 0 &&
+    css.indexOf('width:min(98vw,calc((96dvh*63/88) + 440px))') >= 0 &&
+    css.indexOf('grid-template-columns:auto minmax(280px,400px)') >= 0 &&
+    css.indexOf('.cardModalDetail{min-width:0;min-height:0;overflow-y:auto') >= 0);
+  t('phase6.7 card modal stacked on narrow/portrait, zone/stack modal not enlarged',
+    css.indexOf('grid-template-rows:minmax(0,1fr) minmax(170px,34dvh)') >= 0 &&
+    (ui.match(/modal\.classList\.remove\('cardModalLarge'\)/g) || []).length === 2);
+});
+
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
