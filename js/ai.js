@@ -297,6 +297,77 @@ function decideEvade(state, p) {
   return null;
 }
 
+/* 替代費用選擇：無同名手牌時，挑最便宜的可付替代費用（指定
+   altCostIndex）。stakes 高（致命/寶玉低/貴重單位）才付貴的；
+   sendHandAll/destroyOtherAlly 只在致命或寶玉<=1 時考慮。 */
+function altCostScore(state, p, opt) {
+  const alt = opt.alt || {}, amt = alt.amount || 1;
+  switch (alt.kind) {
+    case 'flipBond': case 'flipBondFilter': return 18 * amt;
+    case 'flipSelfBond': return 20;
+    case 'discardFilter': case 'discardFilterAmount':
+    case 'discardCostEqual': case 'discardSelf': case 'discardSelfCard':
+      return 30 * amt;
+    case 'sendBond': case 'sendBondAmount': return 45 * amt;
+    case 'destroyOtherAlly': return 160;
+    case 'sendHandAll': return 200;
+    default: return 999;
+  }
+}
+function chooseAltCost(state, p, unit, kind, maxScore) {
+  if (!E.listCritEvadeAltCosts) return null;
+  const opts = E.listCritEvadeAltCosts(state, p, unit, kind, p)
+    .filter(function (o) { return o.payable; })
+    .sort(function (a, b) {
+      return altCostScore(state, p, a) - altCostScore(state, p, b); });
+  if (!opts.length || altCostScore(state, p, opts[0]) > maxScore) return null;
+  return { altCost: true, altCostIndex: opts[0].index, uid: null };
+}
+function decideCriticalAction(state, p) {
+  const uid = decideCritical(state, p);
+  if (uid) return { uid };
+  const c = state.pendingCombat; if (!c || c.noCritical) return { uid: null };
+  const atk = state.units[c.attackerId], def = state.units[c.defenderId];
+  if (!atk || !def) return { uid: null };
+  const ap = E.combatPower(state, 'atk'), dp = E.combatPower(state, 'def');
+  if (ap <= 0 || ap >= dp || ap + ap < dp) return { uid: null };
+  let maxScore = 20;
+  if (def.isMC) {
+    const orbs = state.players[1 - p].orbs.length;
+    maxScore = orbs <= 1 ? 220 : orbs === 2 ? 60 : orbs === 3 ? 35 : 20;
+  } else {
+    const dc = E.topCard(state, def);
+    if (num(dc.attack) >= 60 || num(dc.deployCost) >= 4) maxScore = 50;
+    else if (num(dc.attack) >= 50 || num(dc.deployCost) >= 3) maxScore = 35;
+  }
+  return chooseAltCost(state, p, atk, 'critical', maxScore) || { uid: null };
+}
+function decideEvadeAction(state, p) {
+  const uid = decideEvade(state, p);
+  if (uid) return { uid };
+  const c = state.pendingCombat; if (!c) return { uid: null };
+  const def = state.units[c.defenderId]; if (!def) return { uid: null };
+  if (c.noEvade || (c.noEvadeNonMC && !def.isMC)) return { uid: null };
+  const ap = E.combatPower(state, 'atk'), dp = E.combatPower(state, 'def');
+  if (ap < dp) return { uid: null };
+  let maxScore = 20;
+  if (def.isMC) {
+    const orbs = state.players[p].orbs.length;
+    maxScore = orbs <= 1 ? 220 : orbs === 2 ? 60 : orbs === 3 ? 35 : 20;
+  } else {
+    const dc = E.topCard(state, def);
+    const mine = E.unitsOf(state, p);
+    const mc = mine.find(function (u) { return u.isMC; });
+    const soleShield = def.row === 'vanguard' && mc &&
+      mc.row === 'rearguard' &&
+      mine.filter(function (u) { return u.row === 'vanguard'; }).length === 1;
+    if (soleShield && state.players[p].orbs.length <= 3) maxScore = 60;
+    else if (num(dc.attack) >= 60 || num(dc.deployCost) >= 4) maxScore = 50;
+    else if (num(dc.attack) >= 50) maxScore = 35;
+  }
+  return chooseAltCost(state, p, def, 'evade', maxScore) || { uid: null };
+}
+
 /* ---------- pending choices (triggered effects) ----------
    Returns a resolveChoice action for state.pendingChoice, or null if the
    choice is not this player's. Only uses public information: candidates,
@@ -1095,8 +1166,8 @@ function activateBondHand(state, p, act) {
   pl.bonds.slice().forEach(function (b) {
     if (state.phase !== 'action' || state.pendingChoice || !b.faceUp) return;
     if (!pl.bonds.includes(b)) return;
-    const defs = E.effectsFor(state, E.codeOf(state, b.uid))
-      .filter(function (d) { return d.trigger === 'bondActivate'; });
+    const defs = (E.listBondSkills ? E.listBondSkills(state, p, b.uid)
+      : []).map(function (e) { return e.def; });
     defs.forEach(function (d, i) {
       if (state.phase !== 'action' || state.pendingChoice || !pl.bonds.includes(b)) return;
       const onceKey = b.uid + ':' + d.id;
@@ -1196,9 +1267,8 @@ function actionPhase(state, p, act) {
   E.unitsOf(state, p).slice().forEach(function (u) {
     if (state.phase !== 'action' || state.pendingChoice) return;
     if (!state.units[u.id]) return;
-    const defs = E.effectsFor(state, E.codeOf(state, E.topUid(u))).filter(function (d) { return d.trigger === 'activate'; });
-    (u.tempSkills || []).forEach(function (ts) {
-      if (ts.def.trigger === 'activate') defs.push(ts.def); });
+    const defs = (E.listActivateSkills ? E.listActivateSkills(state, u)
+      : []).map(function (e) { return e.def; });
     defs.forEach(function (d, i) {
       if (state.phase !== 'action' || state.pendingChoice || !state.units[u.id]) return;
       if (d.oncePerTurn && u.usedEffects && u.usedEffects[d.id] === state.turn + ':' + state.active) return;
@@ -1223,7 +1293,7 @@ function actionPhase(state, p, act) {
     const r = act({ type: 'attack', player: p, attackerId: chosen.atk.id, targetId: chosen.def.id });
     if (!r.ok) break;
     if (state.pendingCombat && state.pendingCombat.stage === 'critical' && state.pendingCombat.attackerPlayer === p) {
-      act({ type: 'critical', player: p, uid: decideCritical(state, p) });
+      act(Object.assign({ type: 'critical', player: p }, decideCriticalAction(state, p)));
     }
     if (state.pendingCombat && state.pendingCombat.stage === 'evade') break; // defender decides
   }
@@ -1283,7 +1353,8 @@ function takeTurn(state, p, act) {
   }
 }
 
-const api = { decideMulligan, chooseBond, decideCritical, decideEvade, decideChoice, takeTurn };
+const api = { decideMulligan, chooseBond, decideCritical, decideEvade,
+  decideCriticalAction, decideEvadeAction, decideChoice, takeTurn };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 global.FEC_AI = api;
 })(typeof window !== 'undefined' ? window : globalThis);

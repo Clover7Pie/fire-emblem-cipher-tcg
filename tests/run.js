@@ -3126,5 +3126,171 @@ section('phase6.1: Danved class change / LvS5 aura / Juno anti-Tome (real cards)
 });
 
 
+section('phase6.2: dynamic [起] / bond possession / alt cost choice', function () {
+  // 1) acquireSkillAura: 光環給全味方 [起]抽1，列舉含來源、索引可發動
+  let fx = {
+    'FX-A-AURA': [{ id: 'p62-aura', trigger: 'aura', target: 'allAllies',
+      name_en: 'GrantDraw', effect: { type: 'acquireSkillAura',
+        skillName: 'Granted Draw',
+        skillDef: { trigger: 'activate', name_en: 'Granted Draw',
+          name_zh: '取得抽1', effect: { type: 'draw', amount: 1 } } } }],
+  };
+  let s = gameWithEffects(fx, 621);
+  setHand(s, 0, ['FX-A-AURA', 'FX-A-ACT', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-AURA'], ['FX-A-ACT']]);
+  let act = unitByName(s, 0, 'Activator');
+  let entries = E.listActivateSkills(s, act);
+  let dyn = entries.find(function (e) { return e.dynamic; });
+  t('phase6.2 acquireSkillAura listed with source',
+    !!dyn && dyn.def.name_en === 'Granted Draw' &&
+    dyn.sourceCode === 'FX-A-AURA' && dyn.index === entries.length - 1);
+  let hand0 = s.players[0].hand.length;
+  let r = E.dispatch(s, { type: 'activate', player: 0, unitId: act.id,
+    effectIndex: dyn.index });
+  t('phase6.2 acquireSkillAura activates by listed index',
+    r.ok && s.players[0].hand.length === hand0 + 1, r.error);
+
+  // 2) Dragon Blood: 共鳴者取得味方龍血 [起]（翻絆抽1）
+  fx = {
+    'FX-A-AURA': [{ id: 'p62-db', trigger: 'aura', target: 'self',
+      name_en: "Resonance of Dragon's Blood",
+      effect: { type: 'acquireDragonBlood' } }],
+    'FX-A-HERO': [{ id: 'p62-lts', trigger: 'activate',
+      name_en: 'Lightning-Taming Sword', name_zh: '御雷之劍',
+      cost: { flipBond: 1 }, effect: { type: 'draw', amount: 1 } }],
+  };
+  s = gameWithEffects(fx, 622);
+  setHand(s, 0, ['FX-A-AURA', 'FX-A-HERO', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-FILLER', 4);
+  toAction(s, 0, [['FX-A-AURA'], ['FX-A-HERO']]);
+  const aura = unitByName(s, 0, 'AuraBearer');
+  entries = E.listActivateSkills(s, aura);
+  dyn = entries.find(function (e) { return e.dynamic; });
+  t('phase6.2 Dragon Blood [起] listed with ally source',
+    !!dyn && dyn.def.name_en === 'Lightning-Taming Sword' &&
+    dyn.sourceCode === 'FX-A-HERO');
+  hand0 = s.players[0].hand.length;
+  const faceUp0 = s.players[0].bonds.filter(function (b) { return b.faceUp; }).length;
+  r = E.dispatch(s, { type: 'activate', player: 0, unitId: aura.id,
+    effectIndex: dyn.index, flipBondIndexes: [0] });
+  t('phase6.2 Dragon Blood [起] pays flip bond and draws',
+    r.ok && s.players[0].hand.length === hand0 + 1 &&
+    s.players[0].bonds.filter(function (b) { return b.faceUp; }).length ===
+      faceUp0 - 1, r.error);
+
+  // 3) bondSkillPossession: 表側絆持有來源單位絆技能；裏側不列不發
+  fx = {
+    'FX-A-AURA': [
+      { id: 'p62-bondskill', trigger: 'bondActivate', name_en: 'BondDraw',
+        name_zh: '絆抽1', cost: { flipSelfBond: true },
+        effect: { type: 'draw', amount: 1 } },
+      { id: 'p62-possess', trigger: 'aura', target: 'self',
+        name_en: 'Possession',
+        effect: { type: 'bondSkillPossession', filter: { color: '紅' } } },
+    ],
+  };
+  s = gameWithEffects(fx, 623);
+  setHand(s, 0, ['FX-A-AURA', 'FX-A-FILLER']);
+  addBonds(s, 0, 'FX-A-SUP', 1);        // 紅色表側絆（持有取得）
+  addBonds(s, 0, 'FX-A-FILLER', 3);
+  addBonds(s, 0, 'FX-A-CHEAP1', 1, false); // 裏側絆
+  toAction(s, 0, [['FX-A-AURA']]);
+  const bondUid = s.players[0].bonds[0].uid;
+  const bentries = E.listBondSkills(s, 0, bondUid);
+  t('phase6.2 possessed bond skill listed with source',
+    bentries.length === 1 && bentries[0].possessed &&
+    bentries[0].sourceCode === 'FX-A-AURA' &&
+    bentries[0].def.name_en === 'BondDraw');
+  const downUid = s.players[0].bonds[s.players[0].bonds.length - 1].uid;
+  t('phase6.2 face-down bond lists no bond skills (no leak)',
+    E.listBondSkills(s, 0, downUid).length === 0 &&
+    !E.dispatch(s, { type: 'activateBond', player: 0, uid: downUid,
+      effectIndex: 0 }).ok);
+  hand0 = s.players[0].hand.length;
+  r = E.dispatch(s, { type: 'activateBond', player: 0, uid: bondUid,
+    effectIndex: bentries[0].index });
+  t('phase6.2 possessed bond skill flips that bond and draws',
+    r.ok && s.players[0].bonds[0].faceUp === false &&
+    s.players[0].hand.length === hand0 + 1, r.error);
+
+  // 4) 替代費用指定：兩種同時可付（翻絆2 / 送手牌全部），指定第二種
+  fx = {
+    'FX-A-HERO': [
+      { id: 'p62-alt1', trigger: 'aura', target: 'self', name_en: 'AltFlip',
+        effect: { type: 'critEvadeAltCost', for: 'critical',
+          alt: { kind: 'flipBond', amount: 2 } } },
+      { id: 'p62-alt2', trigger: 'aura', target: 'self', name_en: 'AltHand',
+        effect: { type: 'critEvadeAltCost', for: 'critical',
+          alt: { kind: 'sendHandAll' } } },
+    ],
+    'FX-A-SUP': [
+      { id: 'p62-alt3', trigger: 'spec', name_en: 'AltDiscardSelf',
+        effect: { type: 'critEvadeAltCost', for: 'critical',
+          alt: { kind: 'discardSelfCard' } } },
+    ],
+  };
+  function altGame() {
+    const g = gameWithEffects(fx, 624);
+    setHand(g, 0, ['FX-A-HERO', 'FX-A-SUP', 'FX-A-FILLER']);
+    addBonds(g, 0, 'FX-A-FILLER', 4);
+    toAction(g, 0, [['FX-A-HERO']]);
+    const hero = unitByName(g, 0, 'Hero');
+    mcOf(g, 1).tempPower = 40; // 防禦戰鬥力高於攻擊，必殺才有意義
+    const rr = E.dispatch(g, { type: 'attack', player: 0,
+      attackerId: hero.id, targetId: mcOf(g, 1).id });
+    if (!rr.ok) throw new Error('alt attack failed: ' + rr.error);
+    if (g.pendingChoice)
+      E.dispatch(g, { type: 'resolveChoice', player: 0, uid: null });
+    return { g, hero };
+  }
+  let ag = altGame();
+  let opts = E.listCritEvadeAltCosts(ag.g, 0, ag.hero, 'critical', 0);
+  t('phase6.2 alt costs listed payable with sources',
+    opts.length === 3 && opts.every(function (o) { return o.payable; }) &&
+    opts[0].alt.kind === 'flipBond' && opts[1].alt.kind === 'sendHandAll' &&
+    opts[2].sourceKind === 'hand');
+  const oppView = E.listCritEvadeAltCosts(ag.g, 0, ag.hero, 'critical', 1);
+  t('phase6.2 opponent view hides hand alt source',
+    oppView.length === 2 &&
+    oppView.every(function (o) { return o.sourceKind !== 'hand'; }));
+  // 指定第二種（送手牌全部）：絆不翻、手牌清空、必殺成立
+  const faceUpBefore = ag.g.players[0].bonds.filter(function (b) {
+    return b.faceUp; }).length;
+  r = E.dispatch(ag.g, { type: 'critical', player: 0, uid: null,
+    altCost: true, altCostIndex: opts[1].index });
+  t('phase6.2 specified alt cost paid (sendHandAll, bonds untouched)',
+    r.ok && ag.g.pendingCombat.critical &&
+    ag.g.players[0].hand.length === 0 &&
+    ag.g.players[0].bonds.filter(function (b) { return b.faceUp; }).length ===
+      faceUpBefore, r.error);
+  // 指定第一種（翻絆2）：手牌保留
+  ag = altGame();
+  opts = E.listCritEvadeAltCosts(ag.g, 0, ag.hero, 'critical', 0);
+  const handBefore = ag.g.players[0].hand.length;
+  r = E.dispatch(ag.g, { type: 'critical', player: 0, uid: null,
+    altCost: true, altCostIndex: opts[0].index });
+  t('phase6.2 specified alt cost paid (flipBond2, hand kept)',
+    r.ok && ag.g.pendingCombat.critical &&
+    ag.g.players[0].hand.length === handBefore &&
+    ag.g.players[0].bonds.filter(function (b) { return b.faceUp; }).length ===
+      faceUpBefore - 2, r.error);
+  // 指定不可付/不存在的索引：拒絕且不付任何費用
+  ag = altGame();
+  r = E.dispatch(ag.g, { type: 'critical', player: 0, uid: null,
+    altCost: true, altCostIndex: 99 });
+  t('phase6.2 invalid altCostIndex rejected unpaid',
+    !r.ok && ag.g.players[0].hand.length === handBefore &&
+    ag.g.pendingCombat.stage === 'critical');
+  // AI：無同名手牌時挑最便宜替代費用並指定索引
+  ag = altGame();
+  ag.g.players[1].orbs.splice(0, 3); // 寶玉剩2，值得付翻絆2
+  const aiAct = AI.decideCriticalAction(ag.g, 0);
+  t('phase6.2 AI chooses cheapest alt cost with index',
+    aiAct.altCost === true && aiAct.altCostIndex === 2, // 棄自身(30)比翻絆2(36)便宜
+    JSON.stringify(aiAct));
+});
+
+
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

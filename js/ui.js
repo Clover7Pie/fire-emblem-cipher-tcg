@@ -254,14 +254,14 @@ function scheduleAi() {
     const c = state.pendingCombat;
     if (c && c.stage === 'evade' && c.defenderPlayer === oppPlayer()) {
       aiTimer = setTimeout(function () {
-        const r = applyAction({ type: 'evade', player: oppPlayer(), uid: AI.decideEvade(state, oppPlayer()) });
+        const r = applyAction(Object.assign({ type: 'evade', player: oppPlayer() }, AI.decideEvadeAction(state, oppPlayer())));
         if (!r.ok) applyAction({ type: 'evade', player: oppPlayer(), uid: null });
       }, 700);
       return;
     }
     if (c && c.stage === 'critical' && c.attackerPlayer === oppPlayer()) {
       aiTimer = setTimeout(function () {
-        const r = applyAction({ type: 'critical', player: oppPlayer(), uid: AI.decideCritical(state, oppPlayer()) });
+        const r = applyAction(Object.assign({ type: 'critical', player: oppPlayer() }, AI.decideCriticalAction(state, oppPlayer())));
         if (!r.ok) applyAction({ type: 'critical', player: oppPlayer(), uid: null });
       }, 700);
       return;
@@ -288,10 +288,10 @@ function scheduleAi() {
       } else if (state.pendingCombat) {
         const c = state.pendingCombat;
         if (c.stage === 'critical') {
-          const r = E.dispatch(state, { type: 'critical', player: c.attackerPlayer, uid: AI.decideCritical(state, c.attackerPlayer) });
+          const r = E.dispatch(state, Object.assign({ type: 'critical', player: c.attackerPlayer }, AI.decideCriticalAction(state, c.attackerPlayer)));
           if (!r.ok) E.dispatch(state, { type: 'critical', player: c.attackerPlayer, uid: null });
         } else {
-          const r = E.dispatch(state, { type: 'evade', player: c.defenderPlayer, uid: AI.decideEvade(state, c.defenderPlayer) });
+          const r = E.dispatch(state, Object.assign({ type: 'evade', player: c.defenderPlayer }, AI.decideEvadeAction(state, c.defenderPlayer)));
           if (!r.ok) E.dispatch(state, { type: 'evade', player: c.defenderPlayer, uid: null });
         }
       } else {
@@ -303,7 +303,7 @@ function scheduleAi() {
             if (state.pendingChoice) {
               if (!aiResolveChoice()) break; // decideChoice 結算任一方的待決選擇
             } else {
-              const er = E.dispatch(state, { type: 'evade', player: state.pendingCombat.defenderPlayer, uid: AI.decideEvade(state, state.pendingCombat.defenderPlayer) });
+              const er = E.dispatch(state, Object.assign({ type: 'evade', player: state.pendingCombat.defenderPlayer }, AI.decideEvadeAction(state, state.pendingCombat.defenderPlayer)));
               if (!er.ok && state.pendingCombat) {
                 E.dispatch(state, { type: 'evade', player: state.pendingCombat.defenderPlayer, uid: null });
               }
@@ -649,20 +649,10 @@ function costLabelOf(def) {
     cost.destroyMC ? '破壞主人公' : '']
     .filter(Boolean).join('・');
 }
-/* [起] 列舉：與引擎 activate 的 defs 順序一致——卡面 [起] 在前、
-   取得的 [起] 技能（unit.tempSkills，如 Increase Skill/取得技能/本局取得）
-   依取得順序接在後面，effectIndex 才對得上。引擎另有光環動態取得
-   （dynamicDefsFor）接在 tempSkills 之後，UI 無法由匯出 API 列舉，
-   故不在此列（不影響前方索引）。 */
+/* [起] 列舉：引擎 listActivateSkills（卡面→tempSkills取得→光環動態
+   取得，含來源卡），effectIndex 與引擎一致。 */
 function activateDefsOf(unit) {
-  const defs = E.effectsFor(state, E.codeOf(state, E.topUid(unit)))
-    .filter(function (d) { return d.trigger === 'activate'; })
-    .map(function (d) { return { def: d, acquired: false }; });
-  (unit.tempSkills || []).forEach(function (ts) {
-    if (ts.def && ts.def.trigger === 'activate')
-      defs.push({ def: ts.def, acquired: true });
-  });
-  return defs;
+  return E.listActivateSkills(state, unit);
 }
 const AFFINITY_ZH = { Sword: '劍', Lance: '槍', Axe: '斧', Bow: '弓', Tome: '魔道',
   Staff: '杖', Dragon: '龍', Dragonstone: '龍石', Stone: '石', Fang: '牙',
@@ -707,13 +697,8 @@ function isTextCandidate(ch, uid) {
   return ['guessCard', 'chooseAffinity', 'chooseAreaDestroyNonMc',
     'chooseAreaDestroy'].includes(ch.kind) || !E.codeOf(state, uid);
 }
-/* 必殺/迴避替代費用（critEvadeAltCost）列舉：比照引擎 critEvadeAltCosts
-   的來源（場上光環/手牌 SPEC/表側絆光環）與 for/unitName/filter/condition
-   過濾；光環目標以 target 欄位近似判定（self/allAllies/otherAllies/
-   mainCharacter/namedAlly）。回傳 [{label, sourceCode}]，點擊送
-   {altCost:true}（棄牌型替代費用引擎亦接受 altCost 觸發其自動挑選；
-   discardSelfCard 需 sourceUid 在手牌）。多種替代費用同時可付時，
-   引擎依其列舉順序付第一種可付者，UI 無法指定付哪一種。 */
+/* 必殺/迴避替代費用：引擎 listCritEvadeAltCosts 列舉（viewer=myPlayer，
+   只列自己可付者），點擊送 altCostIndex 指定付哪一種。 */
 function altCostLabel(alt) {
   const n = alt.amount || 1;
   switch (alt.kind) {
@@ -729,58 +714,12 @@ function altCostLabel(alt) {
   }
 }
 function critEvadeAltOptions(unit, kind) {
-  const out = [], p = myPlayer;
-  function matchFor(ef) {
-    if (ef.filter && !E.unitMatchesFilter(state, unit, unit, ef.filter)) return false;
-    if (ef.unitName && !E.unitNamesOf(state, unit).includes(ef.unitName)) return false;
-    if (ef.allyCritical && kind !== 'critical') return false;
-    return !ef.for || ef.for === 'both' || ef.for === kind;
-  }
-  function auraTargets(src, d) {
-    const t = d.target || 'self';
-    if (t === 'self') return src.id === unit.id;
-    if (t === 'otherAllies') return src.id !== unit.id;
-    if (t === 'allAllies' || t === 'allUnits') return true;
-    if (t === 'mainCharacter') return !!unit.isMC;
-    if (t === 'namedAlly') {
-      const f = d.targetFilter || {};
-      const names = f.unitNameAny || (f.unitName ? [f.unitName] : []);
-      return src.id !== unit.id &&
-        E.unitNamesOf(state, unit).some(function (n) { return names.includes(n); });
-    }
-    return false;
-  }
-  E.unitsOf(state, p).forEach(function (src) {
-    E.effectsFor(state, E.codeOf(state, E.topUid(src))).forEach(function (d) {
-      if (d.trigger !== 'aura' || !d.effect ||
-          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
-      if (!d.effect.unitName && !auraTargets(src, d)) return;
-      // flipSelfBond 須由絆區該卡支付，場上單位來源不列（見下方絆區掃描）。
-      if (d.effect.alt && d.effect.alt.kind === 'flipSelfBond') return;
-      if (!E.conditionOk(state, src, d.condition, null)) return;
-      out.push({ label: altCostLabel(d.effect.alt || {}),
-        sourceCode: E.codeOf(state, E.topUid(src)) });
+  return E.listCritEvadeAltCosts(state, myPlayer, unit, kind, myPlayer)
+    .filter(function (opt) { return opt.payable; })
+    .map(function (opt) {
+      return { index: opt.index, label: altCostLabel(opt.alt || {}),
+        sourceCode: opt.sourceCode };
     });
-  });
-  state.players[p].hand.forEach(function (uid) {
-    E.effectsFor(state, E.codeOf(state, uid)).forEach(function (d) {
-      if (d.trigger !== 'spec' || !d.effect ||
-          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
-      out.push({ label: altCostLabel(d.effect.alt || {}),
-        sourceCode: E.codeOf(state, uid) });
-    });
-  });
-  state.players[p].bonds.forEach(function (b) {
-    if (!b.faceUp) return;
-    E.effectsFor(state, E.codeOf(state, b.uid)).forEach(function (d) {
-      if (d.trigger !== 'aura' || !d.effect ||
-          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
-      if (!d.effect.alt || d.effect.alt.kind !== 'flipSelfBond') return;
-      out.push({ label: altCostLabel(d.effect.alt),
-        sourceCode: E.codeOf(state, b.uid) });
-    });
-  });
-  return out;
 }
 function onBondSelectionClick(index, uid) {
   const sel = pendingCostSelection; if (!sel) return;
@@ -1078,7 +1017,8 @@ function renderButtons() {
           box.appendChild(cardEl(opt.sourceCode, { mini: true }));
         btn((altKind === 'critical' ? '必殺攻擊' : '神速迴避') +
           '（替代費用：' + opt.label + '）', function () {
-          applyAction({ type: altKind, player: myPlayer, uid: null, altCost: true });
+          applyAction({ type: altKind, player: myPlayer, uid: null,
+            altCost: true, altCostIndex: opt.index });
         });
       });
     }
@@ -1105,12 +1045,14 @@ function renderButtons() {
       const moveBtn = btn(u.tapped ? '已橫置，無法移動' : '移動至' + (u.row === 'vanguard' ? '後衛' : '前衛') + '（移動後橫置）',
         function () { applyAction({ type: 'move', player: myPlayer, unitId: u.id }); });
       moveBtn.disabled = !!u.tapped;
-      const defs = activateDefsOf(u); // 卡面[起]＋取得的[起]技能（tempSkills）
+      const defs = activateDefsOf(u); // 卡面＋取得＋光環動態取得（引擎列舉）
       defs.forEach(function (entry, i) {
         const d = entry.def;
         const costLabel = costLabelOf(d);
         const targetLabel = d.target && d.target.indexOf('choose') === 0 ? '・選目標' : '';
-        btn((entry.acquired ? '[起・取得] ' : '[起] ') + (d.name_zh || d.name_en || '效果') +
+        if (entry.dynamic && entry.sourceCode && DATA.cards[entry.sourceCode])
+          box.appendChild(cardEl(entry.sourceCode, { mini: true }));
+        btn((entry.dynamic ? '[起・光環] ' : entry.acquired ? '[起・取得] ' : '[起] ') + (d.name_zh || d.name_en || '效果') +
           (costLabel ? '（費用：' + costLabel + '）' : '') + targetLabel, function () {
           if (selectionNeedsChoice(d)) startSelection(u, i, d, false);
           else applyAction({ type: 'activate', player: myPlayer, unitId: u.id, effectIndex: i });
@@ -1143,10 +1085,13 @@ function renderButtons() {
     }
     state.players[myPlayer].bonds.forEach(function (b) {
       if (!b.faceUp) return;
-      const bdefs = E.effectsFor(state, E.codeOf(state, b.uid))
-        .filter(function (d) { return d.trigger === 'bondActivate'; });
-      bdefs.forEach(function (d, i) {
-        btn('[絆] ' + E.cardName(state, b.uid) + '：' +
+      const bentries = E.listBondSkills(state, myPlayer, b.uid);
+      bentries.forEach(function (entry, i) {
+        const d = entry.def;
+        if (entry.possessed && entry.sourceCode && DATA.cards[entry.sourceCode])
+          box.appendChild(cardEl(entry.sourceCode, { mini: true }));
+        btn((entry.possessed ? '[絆・取得] ' : '[絆] ') +
+          E.cardName(state, b.uid) + '：' +
           (d.name_zh || d.name_en || '效果'), function () {
           const mc = Object.values(state.units).find(function (x) {
             return x.owner === myPlayer && x.isMC; });

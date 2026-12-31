@@ -33,7 +33,7 @@
 python3 data-src/build_effects.py            # 合併產生並印統計
 python3 data-src/build_effects.py --dry-run  # 只印統計（本文數字以此核對）
 python3 data-src/build_effects.py --check    # 驗證 effects.json 欄位在引擎支援集合內
-node tests/run.js                            # 477 斷言全過（第六階段＋6.1）
+node tests/run.js                            # 490 斷言全過（第六階段＋6.1/6.2）
 ```
 
 `--dry-run` 實跑核對（2026-12-31）：coverage before/after 皆為
@@ -89,7 +89,7 @@ oncePerTurn 1,164 條、optional 605 條、選目標（choose*）1,168 條。
    - `discardAnyNumber` 費用：人類可選 0 至全部符合手牌（含全選/清除），
      確認後才付費用，費用未付前可取消整筆選擇。
    - 必殺/迴避替代費用（`critEvadeAltCost`）：戰鬥宣告時以附來源小圖
-     的按鈕列出（翻絆/送絆/棄牌/棄全部手牌等），送 `{altCost:true}`。
+     的按鈕列出（翻絆/送絆/棄牌/棄全部手牌等），送 `{altCost:true, altCostIndex}` 指定付哪一種（6.2）。
    - `revealHandSupport`（公開手牌定支援力）、`deployBeneathChoice`
      （疊下卡登場）、`stackSameNameChoice`（同名疊放）、
      `destroyOrbInsteadChoice`（改破寶玉代替，裏側寶玉只顯示位置）、
@@ -239,6 +239,14 @@ critical/evade 的 altCost 等）皆可 JSON 序列化，p2p.js 無需改碼。
 4. 多目標（exact/upTo/any）：逐次選取累積，upTo/any 可中途結束。
 5. 戰鬥中待決選擇（紋章、登場代替、公開手牌定支援力等）在必殺宣告前
    先結算，UI 排程可處理戰鬥中 pendingChoice。
-6. 取得的 [起] 技能（tempSkills）人類端可列舉發動；光環動態取得
-   （dynamicDefsFor，如 acquireSkillAura/Dragon Blood）的 [起] 引擎
-   匯出 API 無法列舉，UI 尚未呈現（不影響卡面/tempSkills 索引）。
+6. 取得的 [起] 技能（tempSkills）與光環動態取得（acquireSkillAura/
+   Dragon Blood）皆可列舉發動（6.2）：引擎 listActivateSkills 統一
+   列舉（卡面→tempSkills→光環動態，含來源卡），UI 以「[起・光環]」
+   附來源小圖呈現，AI 同步使用。
+7. 絆區持有取得的絆技能（bondSkillPossession，B15-076SR 類）可列舉
+   發動（6.2）：listBondSkills（卡面絆技能→持有取得，含來源單位），
+   UI「[絆・取得]」附來源小圖；裏側絆不列舉、不可發動（不露卡名）。
+8. 必殺/迴避替代費用可指定付哪一種（6.2）：listCritEvadeAltCosts
+   列舉（含 payable 與來源，viewer 非本人時不列手牌 SPEC 來源），
+   action.altCostIndex 指定支付，P2P 隨 action 同步；AI 以
+   decideCriticalAction/decideEvadeAction 挑最便宜合理替代費用。
