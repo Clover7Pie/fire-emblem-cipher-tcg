@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>聖火降魔錄 Fire Emblem Cipher — 網頁對戰</title>
-<link rel="stylesheet" href="css/style.css?v=5.2">
+<link rel="stylesheet" href="css/style.css?v=6.0">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
@@ -50,7 +50,7 @@
         <li>出撃費用總和不可超過絆張數；需表側同色絆；同角色單位只能有一個。</li>
         <li>攻擊後雙方翻支援卡；可宣告必殺攻擊（棄同角色手牌，戰鬥力翻倍）與神速迴避（棄同角色手牌迴避擊破）。</li>
         <li>擊破主人公破 1 個寶玉（進手牌）；寶玉 0 再被擊破敗北。</li>
-        <li>懸停任何卡片看完整效果文（中英）。標「未自動執行」的效果請用手動操作面板處理。</li>
+        <li>懸停任何卡片看完整效果文（中英）。標「已自動執行」的效果由系統自動結算；標「尚未實作」的效果目前不會發動。</li>
       </ul>
       <button id="toggleBoardMenu">查看場地紙說明圖</button>
     </div>
@@ -132,11 +132,6 @@
   </div>
   <aside id="side">
     <div id="cardDetail"><p class="hint">懸停卡片顯示放大卡與完整效果文（中英）。</p></div>
-    <div id="manualPanel">
-      <h3>手動操作（未自動執行效果用）</h3>
-      <p class="hint">先點場上單位（自己或對手）或手牌選取，再按動作；小圖懸停看大圖與完整效果文。手動動作都會寫入對戰紀錄並在 P2P 同步。</p>
-      <div id="manualBtns"></div>
-    </div>
     <div id="logWrap">
       <h3>對戰紀錄 / 結算順序</h3>
       <div id="log"></div>
@@ -149,10 +144,10 @@
   </aside>
 </main>
 
-<script src="js/engine.js?v=5.2"></script>
+<script src="js/engine.js?v=6.0"></script>
 <script src="js/deck.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/p2p.js"></script>
-<script src="js/ui.js?v=5.2"></script>
+<script src="js/ui.js?v=6.0"></script>
 </body>
 </html>

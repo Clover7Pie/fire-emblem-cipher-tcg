@@ -125,6 +125,7 @@ function isHumanTurn() {
   if (state.pendingChoice) return state.pendingChoice.player === myPlayer;
   if (state.pendingCombat) {
     const c = state.pendingCombat;
+    // intercept（登場代替/代替承受攻擊）由防禦方決定；實際選擇走 pendingChoice。
     return (c.stage === 'critical' ? c.attackerPlayer : c.defenderPlayer) === myPlayer;
   }
   if (state.phase === 'mulligan') return mulliganExpected() === myPlayer;
@@ -177,15 +178,8 @@ function applyAction(action, opts) {
   if (!r.ok) { flashPrompt('⚠ ' + r.error); return r; }
   if (mode === 'p2p' && !opts.remote) P2P.send({ kind: 'action', action });
   pendingCostSelection = null;
-  if (action.type === 'manual') {
-    // 手動結算常需連續操作同一單位/手牌（如戰鬥力+10 按兩次）：保留選取，
-    // 只清掉已離開手牌/戰場的失效選取。
-    if (selectedHandUid && !state.players[myPlayer].hand.includes(selectedHandUid)) selectedHandUid = null;
-    if (selectedUnitId && !state.units[selectedUnitId]) selectedUnitId = null;
-  } else {
-    selectedHandUid = null;
-    if (state.phase !== 'action') selectedUnitId = null;
-  }
+  selectedHandUid = null;
+  if (state.phase !== 'action') selectedUnitId = null;
   render();
   scheduleAi();
   return r;
@@ -443,7 +437,7 @@ function showDetail(code, targetId) {
     skills +
     (auto.length
       ? '<p><span class="tag auto">已自動執行</span> ' + auto.map(function (a) { return esc(a.name_zh || a.name_en || a.id); }).join('、') + '</p>'
-      : '<p><span class="tag manual">未自動執行</span> 此卡效果尚未自動化，請用手動操作面板處理。</p>');
+      : '<p><span class="tag unimplemented">尚未實作</span> 此卡效果尚未實作，目前不會發動。</p>');
   box.appendChild(info);
 }
 
@@ -525,17 +519,15 @@ function renderPlayerArea(container, p, isMine) {
              (pendingCostSelection.sendBondIndexes || []).includes(i) ||
              pendingCostSelection.targetUid === b.uid)),
           onClick: function () {
-            if (pendingCostSelection && isMine) { onBondSelectionClick(i, b.uid); return; }
-            if (isMine && confirm('手動翻這張絆為裏側？')) manualAction(p, 'flipBond', { index: i });
+            if (pendingCostSelection && isMine) onBondSelectionClick(i, b.uid);
           },
         });
         br.appendChild(el);
       } else {
         const el = backEl('絆'); el.classList.add('mini');
-        el.title = '裏側絆（點擊手動翻開）';
+        el.title = '裏側絆';
         el.addEventListener('click', function () {
-          if (pendingCostSelection && isMine) { onBondSelectionClick(i, b.uid); return; }
-          if (isMine && confirm('手動翻開這張絆？')) manualAction(p, 'flipBond', { index: i });
+          if (pendingCostSelection && isMine) onBondSelectionClick(i, b.uid);
         });
         br.appendChild(el);
       }
@@ -597,7 +589,11 @@ function selectionCandidateCardUids() {
   return [];
 }
 function selectionReady(sel) {
-  if (sel.discardUids.length !== sel.discardNeeded) return false;
+  // discardAnyNumber：可選 0 至全部符合手牌（至少 discardAnyMin 張），
+  // 確認前不付費用，取消選擇即整筆取消。
+  if (sel.discardAny) {
+    if (sel.discardUids.length < (sel.discardAnyMin || 0)) return false;
+  } else if (sel.discardUids.length !== sel.discardNeeded) return false;
   if (sel.flipBondIndexes.length !== sel.flipNeeded) return false;
   if ((sel.costUnitIds || []).length !== (sel.tapAllyNeeded || 0)) return false;
   if ((sel.sendBondIndexes || []).length !== (sel.sendBondNeeded || 0)) return false;
@@ -617,6 +613,8 @@ function startSelection(unit, effectIndex, def, forChoice, zone) {
     srcUnit: zone ? unit : null,
     zoneType: zone ? zone.type : null, zoneUid: zone ? zone.uid : null,
     discardNeeded: cost.discard || 0, flipNeeded: cost.flipBond || 0,
+    discardAny: !!cost.discardAnyNumber,
+    discardAnyMin: cost.discardAnyNumber ? (cost.discardAnyNumber.min || 0) : 0,
     tapAllyNeeded: cost.tapAlly ? (cost.tapAlly.count || 1) : 0,
     sendBondNeeded: (cost.sendBondToRetreat || 0) + (cost.sendFaceDownBondToRetreat || 0),
     discardUids: [], flipBondIndexes: [], costUnitIds: [], sendBondIndexes: [],
@@ -626,20 +624,163 @@ function startSelection(unit, effectIndex, def, forChoice, zone) {
 }
 function selectionNeedsChoice(def) {
   const cost = def.cost || {};
-  return !!(cost.discard || cost.flipBond || cost.tapAlly ||
+  return !!(cost.discard || cost.discardAnyNumber || cost.flipBond || cost.tapAlly ||
     cost.sendBondToRetreat || cost.sendFaceDownBondToRetreat ||
     (def.target && def.target.indexOf('choose') === 0));
 }
 function costLabelOf(def) {
   const cost = def.cost || {};
   return [cost.tap ? '橫置' : '', cost.discard ? '棄' + cost.discard : '',
+    cost.discardAnyNumber ? '棄任意張手牌' +
+      (cost.discardAnyNumber.min ? '（至少' + cost.discardAnyNumber.min + '張）' : '（可0張）') : '',
+    cost.discardAllHand ? '棄全部手牌' : '',
     cost.flipBond ? '翻絆' + cost.flipBond : '',
     cost.tapAlly ? '橫置味方' + (cost.tapAlly.count || 1) : '',
     cost.tapMainCharacter ? '橫置主人公' : '',
     cost.destroySelf ? '破壞自身' : '', cost.retreatSelf ? '自身退避' : '',
     cost.sendBondToRetreat ? '送絆' + cost.sendBondToRetreat + '至退避' : '',
-    cost.sendFaceDownBondToRetreat ? '送裏側絆至退避' : '']
+    cost.sendFaceDownBondToRetreat ? '送裏側絆至退避' : '',
+    cost.flipOrbUp ? '翻寶玉' + cost.flipOrbUp + '為表側' : '',
+    cost.destroyOrb ? '破壞寶玉' + cost.destroyOrb : '',
+    cost.sendOrbToRetreat ? '送寶玉' + cost.sendOrbToRetreat + '至退避' : '',
+    cost.destroyAlly ? '破壞味方' + (cost.destroyAlly.count || 1) : '',
+    cost.retreatAlly ? '味方' + (cost.retreatAlly.count || 1) + '退避' : '',
+    cost.sendAllyToBoundless ? '味方送無限區' : '',
+    cost.destroyMC ? '破壞主人公' : '']
     .filter(Boolean).join('・');
+}
+/* [起] 列舉：與引擎 activate 的 defs 順序一致——卡面 [起] 在前、
+   取得的 [起] 技能（unit.tempSkills，如 Increase Skill/取得技能/本局取得）
+   依取得順序接在後面，effectIndex 才對得上。引擎另有光環動態取得
+   （dynamicDefsFor）接在 tempSkills 之後，UI 無法由匯出 API 列舉，
+   故不在此列（不影響前方索引）。 */
+function activateDefsOf(unit) {
+  const defs = E.effectsFor(state, E.codeOf(state, E.topUid(unit)))
+    .filter(function (d) { return d.trigger === 'activate'; })
+    .map(function (d) { return { def: d, acquired: false }; });
+  (unit.tempSkills || []).forEach(function (ts) {
+    if (ts.def && ts.def.trigger === 'activate')
+      defs.push({ def: ts.def, acquired: true });
+  });
+  return defs;
+}
+const AFFINITY_ZH = { Sword: '劍', Lance: '槍', Axe: '斧', Bow: '弓', Tome: '魔道',
+  Staff: '杖', Dragon: '龍', Dragonstone: '龍石', Stone: '石', Fang: '牙',
+  Beast: '獸', Flying: '飛行', Mounted: '騎馬', Armor: '重甲', Shuriken: '手裏劍',
+  Dagger: '短劍', Brawl: '格鬥', Sharp: '銳利', Monster: '魔物',
+  Medallion: '紋章', Male: '男性', Female: '女性' };
+function affinityLabel(a) { return AFFINITY_ZH[a] ? AFFINITY_ZH[a] + '（' + a + '）' : a; }
+/* 新 pendingChoice kind 的中文標籤（提示列前綴，讓玩家知道在選什麼；
+   引擎 label 已含效果名與說明，此處只補類型）。 */
+const CHOICE_KIND_ZH = {
+  revealHandSupport: '公開手牌定支援力',
+  deployBeneathChoice: '疊下卡登場',
+  stackSameNameChoice: '同名卡疊放',
+  destroyOrbInsteadChoice: '改破寶玉代替破壞',
+  mcTransferChoice: '主人公轉移',
+  chooseAreaDestroyNonMc: '選區域破壞非主人公',
+  chooseAreaDestroy: '選區域破壞',
+  guessCard: '猜測',
+  chooseAffinity: '選屬性',
+  lookTopPick: '看牌組頂選卡',
+  orderTop: '排牌組頂順序',
+  supportDisposition: '支援卡去向',
+  discardAnyThen: '任意棄牌',
+};
+function choiceKindLabel(ch) {
+  if (state.pendingCombat && state.pendingCombat.stage === 'intercept')
+    return '登場代替（攔截攻擊）';
+  return CHOICE_KIND_ZH[ch.kind] || null;
+}
+/* 文字候選（candidateUids 不是卡 uid）：guessCard 的是/否・奇數/偶數、
+   chooseAffinity 的屬性名、區域破壞的 front/back。不可當卡渲染
+   （會洩漏/誤顯示），一律以可讀文字按鈕呈現；未知字串候選同理。 */
+function textCandidateLabel(ch, uid) {
+  if (ch.kind === 'guessCard') return '猜「' + uid + '」';
+  if (ch.kind === 'chooseAffinity') return '屬性：' + affinityLabel(uid);
+  if (ch.kind === 'chooseAreaDestroyNonMc' || ch.kind === 'chooseAreaDestroy')
+    return uid === 'front' ? '前衛（破壞其中非主人公敵方）'
+      : uid === 'back' ? '後衛（破壞其中非主人公敵方）' : String(uid);
+  return String(uid);
+}
+function isTextCandidate(ch, uid) {
+  return ['guessCard', 'chooseAffinity', 'chooseAreaDestroyNonMc',
+    'chooseAreaDestroy'].includes(ch.kind) || !E.codeOf(state, uid);
+}
+/* 必殺/迴避替代費用（critEvadeAltCost）列舉：比照引擎 critEvadeAltCosts
+   的來源（場上光環/手牌 SPEC/表側絆光環）與 for/unitName/filter/condition
+   過濾；光環目標以 target 欄位近似判定（self/allAllies/otherAllies/
+   mainCharacter/namedAlly）。回傳 [{label, sourceCode}]，點擊送
+   {altCost:true}（棄牌型替代費用引擎亦接受 altCost 觸發其自動挑選；
+   discardSelfCard 需 sourceUid 在手牌）。多種替代費用同時可付時，
+   引擎依其列舉順序付第一種可付者，UI 無法指定付哪一種。 */
+function altCostLabel(alt) {
+  const n = alt.amount || 1;
+  switch (alt.kind) {
+    case 'flipBond': case 'flipBondFilter': return '翻' + n + '張絆為裏側';
+    case 'flipSelfBond': return '翻該絆卡為裏側';
+    case 'sendBond': case 'sendBondAmount': return '送' + n + '張絆至退避區';
+    case 'sendHandAll': return '手牌全部送退避區';
+    case 'discardFilter': case 'discardFilterAmount': return '棄' + n + '張符合條件的手牌';
+    case 'discardCostEqual': return '棄1張出撃費用' + alt.amount + '的手牌';
+    case 'discardSelf': case 'discardSelfCard': return '棄該手牌本身';
+    case 'destroyOtherAlly': return '破壞1名其他味方';
+    default: return '替代費用（' + alt.kind + '）';
+  }
+}
+function critEvadeAltOptions(unit, kind) {
+  const out = [], p = myPlayer;
+  function matchFor(ef) {
+    if (ef.filter && !E.unitMatchesFilter(state, unit, unit, ef.filter)) return false;
+    if (ef.unitName && !E.unitNamesOf(state, unit).includes(ef.unitName)) return false;
+    if (ef.allyCritical && kind !== 'critical') return false;
+    return !ef.for || ef.for === 'both' || ef.for === kind;
+  }
+  function auraTargets(src, d) {
+    const t = d.target || 'self';
+    if (t === 'self') return src.id === unit.id;
+    if (t === 'otherAllies') return src.id !== unit.id;
+    if (t === 'allAllies' || t === 'allUnits') return true;
+    if (t === 'mainCharacter') return !!unit.isMC;
+    if (t === 'namedAlly') {
+      const f = d.targetFilter || {};
+      const names = f.unitNameAny || (f.unitName ? [f.unitName] : []);
+      return src.id !== unit.id &&
+        E.unitNamesOf(state, unit).some(function (n) { return names.includes(n); });
+    }
+    return false;
+  }
+  E.unitsOf(state, p).forEach(function (src) {
+    E.effectsFor(state, E.codeOf(state, E.topUid(src))).forEach(function (d) {
+      if (d.trigger !== 'aura' || !d.effect ||
+          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
+      if (!d.effect.unitName && !auraTargets(src, d)) return;
+      // flipSelfBond 須由絆區該卡支付，場上單位來源不列（見下方絆區掃描）。
+      if (d.effect.alt && d.effect.alt.kind === 'flipSelfBond') return;
+      if (!E.conditionOk(state, src, d.condition, null)) return;
+      out.push({ label: altCostLabel(d.effect.alt || {}),
+        sourceCode: E.codeOf(state, E.topUid(src)) });
+    });
+  });
+  state.players[p].hand.forEach(function (uid) {
+    E.effectsFor(state, E.codeOf(state, uid)).forEach(function (d) {
+      if (d.trigger !== 'spec' || !d.effect ||
+          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
+      out.push({ label: altCostLabel(d.effect.alt || {}),
+        sourceCode: E.codeOf(state, uid) });
+    });
+  });
+  state.players[p].bonds.forEach(function (b) {
+    if (!b.faceUp) return;
+    E.effectsFor(state, E.codeOf(state, b.uid)).forEach(function (d) {
+      if (d.trigger !== 'aura' || !d.effect ||
+          d.effect.type !== 'critEvadeAltCost' || !matchFor(d.effect)) return;
+      if (!d.effect.alt || d.effect.alt.kind !== 'flipSelfBond') return;
+      out.push({ label: altCostLabel(d.effect.alt),
+        sourceCode: E.codeOf(state, b.uid) });
+    });
+  });
+  return out;
 }
 function onBondSelectionClick(index, uid) {
   const sel = pendingCostSelection; if (!sel) return;
@@ -664,39 +805,61 @@ function promptText() {
   if (mode === 'aivsai') return 'AI 對 AI 觀戰中…';
   if (state.pendingChoice) {
     const ch = state.pendingChoice;
-    /* 對手選擇時不顯示 label：label 可能含對手牌組頂/手牌等隱藏資訊卡名。
-       手動牌組搜尋只顯示已選張數（公開資訊），不露卡名卡圖。 */
-    if (ch.player !== myPlayer) {
-      if (ch.kind === 'manualDeckSearch')
-        return '對手搜尋牌組中（已選' + (ch.picked || 0) + '張）…';
-      return '等待對手選擇…';
-    }
-    return '請選擇：' + ch.label + (ch.optional ? '（可取消）' : '（不可取消）') +
-      '。點場上單位/手牌或下方候選卡（懸停看大圖與完整效果文）。';
+    /* 對手選擇時不顯示 label：label 可能含對手牌組頂/手牌等隱藏資訊卡名。 */
+    if (ch.player !== myPlayer) return '等待對手選擇…';
+    const kindZh = choiceKindLabel(ch);
+    let guide = '點場上單位/手牌或下方候選卡（懸停看大圖與完整效果文）';
+    if (ch.kind === 'guessCard')
+      guide = '對手的卡不公開，依提示猜測（答案不顯示）';
+    else if (ch.kind === 'chooseAffinity') guide = '點選要取得的屬性';
+    else if (ch.kind === 'lookTopPick')
+      guide = '已查看牌組頂' + ((ch.revealed || []).length) + '張，點候選卡選取' +
+        (ch.pickMax ? '（至多' + ch.pickMax + '張，已選' + ((ch.picked || []).length) + '張）' : '') +
+        '，懸停看大圖與完整效果文';
+    else if (ch.kind === 'orderTop')
+      guide = '依序點選放回牌組頂的順序（先選＝最上方，已排' +
+        ((ch.ordered || []).length) + '/' + ((ch.revealed || []).length) + '）';
+    else if (ch.kind === 'revealHandSupport')
+      guide = '點1張自己的手牌公開，支援力等於其支援力';
+    else if (ch.kind === 'destroyOrbInsteadChoice')
+      guide = '點1個寶玉改為破壞寶玉代替此單位被破壞（裏側寶玉不露卡名），或取消照常破壞';
+    else if (ch.kind === 'mcTransferChoice')
+      guide = '點該手牌登場並轉移主人公（其他味方退避），或取消則敗北';
+    else if (ch.kind === 'supportDisposition')
+      guide = '點支援卡改放指定去向，或取消進退避區';
+    return '請選擇' + (kindZh ? '【' + kindZh + '】' : '') + '：' + ch.label +
+      (ch.optional ? '（可取消）' : '（不可取消）') + '。' + guide + '。';
   }
   const c = state.pendingCombat;
   if (c) {
     const atk = state.units[c.attackerId], def = state.units[c.defenderId];
     const base = '戰鬥：' + (atk ? E.unitName(state, atk) : '?') + ' ' + E.combatPower(state, 'atk') +
       ' vs ' + (def ? E.unitName(state, def) : '?') + ' ' + E.combatPower(state, 'def') + '。';
+    if (c.stage === 'intercept')
+      return base + (c.defenderPlayer === myPlayer
+        ? '登場代替（攔截攻擊）確認中：若有可代替承受攻擊的效果，會在此選擇。'
+        : '等待對手確認登場代替（攔截攻擊）…');
     if (c.stage === 'critical') return base + (c.noCritical ? '本次戰鬥不可必殺攻擊（奇蹟紋章等）。' : '') +
-      (c.attackerPlayer === myPlayer ? '點選同角色手牌宣告必殺攻擊，或按「不宣告」。' : '等待對手宣告必殺攻擊…');
+      (c.attackerPlayer === myPlayer ? '點選同角色手牌宣告必殺攻擊，或以替代費用宣告（若有按鈕），或按「不宣告」。' : '等待對手宣告必殺攻擊…');
     const defUnit = state.units[c.defenderId];
     const noEv = c.noEvade || (c.noEvadeNonMC && defUnit && !defUnit.isMC);
     return base + (noEv ? '本次戰鬥不可迴避（神射紋章等）。' : '') +
-      (c.defenderPlayer === myPlayer ? '點選同角色手牌宣告神速迴避，或按「不迴避」。' : '等待對手宣告神速迴避…');
+      (c.defenderPlayer === myPlayer ? '點選同角色手牌宣告神速迴避，或以替代費用宣告（若有按鈕），或按「不迴避」。' : '等待對手宣告神速迴避…');
   }
   if (pendingCostSelection) {
     const sel = pendingCostSelection;
     const parts = [];
     if (sel.def && sel.def.target && sel.def.target.indexOf('choose') === 0)
       parts.push('目標' + (sel.targetUnitId || sel.targetUid ? '已選' : '未選') + '（點場上單位或候選卡）');
-    if (sel.discardNeeded) parts.push('棄手牌 ' + sel.discardUids.length + '/' + sel.discardNeeded + '（點手牌）');
+    if (sel.discardAny) parts.push('棄任意張手牌：已選 ' + sel.discardUids.length +
+      ' 張（可0至全部' + (sel.discardAnyMin ? '，至少' + sel.discardAnyMin + '張' : '') +
+      '，點手牌增減）');
+    else if (sel.discardNeeded) parts.push('棄手牌 ' + sel.discardUids.length + '/' + sel.discardNeeded + '（點手牌）');
     if (sel.flipNeeded) parts.push('翻絆 ' + sel.flipBondIndexes.length + '/' + sel.flipNeeded + '（點表側絆）');
     if (sel.tapAllyNeeded) parts.push('橫置味方 ' + sel.costUnitIds.length + '/' + sel.tapAllyNeeded + '（點味方單位）');
     if (sel.sendBondNeeded) parts.push('送絆至退避 ' + sel.sendBondIndexes.length + '/' + sel.sendBondNeeded + '（點絆）');
     return '選擇[' + (sel.def.name_zh || sel.def.name_en || '效果') + '] ' +
-      parts.join('、') + '，選滿後按確認發動（可取消）。';
+      parts.join('、') + '，按確認發動後才支付費用；取消選擇不付費用。';
   }
   if (!isHumanTurn()) return state.phase === 'mulligan' ? '等待對手決定換手（先攻先決定）…' : '等待對手行動…';
   switch (state.phase) {
@@ -737,35 +900,21 @@ function renderButtons() {
       });
       return;
     }
-    if (ch.kind === 'manualDeckSearch') {
-      // 自己牌組候選：同卡合併顯示張數，依費用/卡名排序；小圖懸停大圖+完整效果。
-      // 只有選擇者本人走到這裡（對手 isHumanTurn 為 false，只看到搜尋中提示）。
-      const groups = {};
-      (ch.candidateUids || []).forEach(function (uid) {
-        const code = E.codeOf(state, uid);
-        if (!groups[code]) groups[code] = [];
-        groups[code].push(uid);
+    if ((ch.kind === 'lookTopPick' || ch.kind === 'orderTop') &&
+        (ch.revealed || []).length) {
+      // 查看到的牌組頂只呈現給選擇者本人（對手只看到等待選擇）。
+      const info = document.createElement('span'); info.className = 'hint';
+      info.textContent = ch.kind === 'orderTop'
+        ? '已排順序：' + ((ch.ordered || []).map(function (uid) {
+            return E.cardName(state, uid); }).join(' → ') || '（尚未選）') + '；'
+        : '查看到的牌組頂（已選' + ((ch.picked || []).length) + '張）：';
+      box.appendChild(info);
+      (ch.revealed || []).forEach(function (uid) {
+        const picked = (ch.picked || []).includes(uid) ||
+          (ch.ordered || []).includes(uid);
+        box.appendChild(cardEl(E.codeOf(state, uid),
+          { mini: true, selected: picked, badge: picked ? '已選' : null }));
       });
-      Object.keys(groups).sort(function (a, b) {
-        const ca = DATA.cards[a] || {}, cb = DATA.cards[b] || {};
-        return (ca.deployCost == null ? 99 : ca.deployCost) -
-               (cb.deployCost == null ? 99 : cb.deployCost) ||
-               String(ca.name_zh || a).localeCompare(String(cb.name_zh || b));
-      }).forEach(function (code) {
-        const uid = groups[code][0];
-        const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-        wrap.appendChild(cardEl(code, { mini: true, onClick: function () {
-          applyAction({ type: 'resolveChoice', player: myPlayer, uid });
-        } }));
-        const b = btn(E.cardName(state, uid) + ' ×' + groups[code].length, function () {
-          applyAction({ type: 'resolveChoice', player: myPlayer, uid });
-        });
-        wrap.appendChild(b); box.appendChild(wrap);
-      });
-      btn('結束搜尋（少選，洗牌）', function () {
-        applyAction({ type: 'resolveChoice', player: myPlayer, uid: null });
-      });
-      return;
     }
     (ch.candidateUnitIds || []).forEach(function (id) {
       const u = state.units[id]; if (!u) return;
@@ -781,7 +930,14 @@ function renderButtons() {
     });
     (ch.candidateUids || []).forEach(function (uid, candIdx) {
       const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-      if (ch.kind === 'flipOrb' || ch.kind === 'lookAtOrb' || ch.kind === 'destroyOrb') {
+      if (isTextCandidate(ch, uid)) {
+        // 猜測/屬性/區域等文字候選：不渲染卡圖、不露隱藏卡身分。
+        btn(textCandidateLabel(ch, uid), function () {
+          applyAction({ type: 'resolveChoice', player: myPlayer, uid });
+        });
+        return;
+      }
+      if (['flipOrb', 'lookAtOrb', 'destroyOrb', 'destroyOrbInsteadChoice'].includes(ch.kind)) {
         // 寶玉候選：只顯示位置與表裏，裏側不露卡名（lookAtOrb 選擇前尤其不可洩漏）
         const orbs = state.players[ch.player].orbs;
         const oi = orbs.findIndex(function (o) { return (o && o.uid !== undefined ? o.uid : o) === uid; });
@@ -790,7 +946,8 @@ function renderButtons() {
           applyAction({ type: 'resolveChoice', player: myPlayer, uid });
         } }));
         else { const back = backEl('寶玉'); back.classList.add('mini'); back.title = '裏側寶玉'; wrap.appendChild(back); }
-        const b = btn('寶玉' + (oi >= 0 ? oi + 1 : candIdx + 1) + '（' + (faceUp ? '表側' : '裏側') + '）', function () {
+        const b = btn('寶玉' + (oi >= 0 ? oi + 1 : candIdx + 1) + '（' + (faceUp ? '表側' : '裏側') + '）' +
+          (ch.kind === 'destroyOrbInsteadChoice' ? '：破壞此寶玉代替' : ''), function () {
           applyAction({ type: 'resolveChoice', player: myPlayer, uid });
         });
         wrap.appendChild(b); box.appendChild(wrap); return;
@@ -812,12 +969,36 @@ function renderButtons() {
       wrap.appendChild(cardEl(code, { mini: true, onClick: function () {
         applyAction({ type: 'resolveChoice', player: myPlayer, uid });
       } }));
-      const b = btn(E.cardName(state, uid), function () {
+      let suffix = '';
+      if (ch.kind === 'lookTopPick')
+        suffix = '（選取至' + ({ hand: '手牌', top: '牌組頂', bottom: '牌組底',
+          retreat: '退避區', deploy: '登場', stackSameName: '疊放同名' }[ch.pickDest] || '手牌') + '）';
+      else if (ch.kind === 'orderTop')
+        suffix = '（排第' + (((ch.ordered || []).length) + 1) + '位）';
+      else if (ch.kind === 'revealHandSupport')
+        suffix = '（公開，支援力' + statText((DATA.cards[code] || {}).support,
+          (DATA.cards[code] || {}).supportRaw) + '）';
+      else if (ch.kind === 'deployBeneathChoice') suffix = '（疊下卡登場）';
+      else if (ch.kind === 'stackSameNameChoice')
+        suffix = ch.stackUnder ? '（疊放於同名單位下方）' : '（疊放於同名單位上方）';
+      else if (ch.kind === 'mcTransferChoice') suffix = '（登場並轉移主人公）';
+      else if (ch.kind === 'supportDisposition')
+        suffix = '（支援卡改放' + ({ supportToBond: '絆區', supportToHand: '手牌',
+          supportToDeckTop: '牌組頂', supportDeploy: '登場',
+          supportStackSameName: '疊放成長', supportStackGrowth: '疊放成長' }[ch.disposition] || '指定去向') +
+          (ch.dispositionFlipBond ? '，費用翻絆' + ch.dispositionFlipBond : '') + '）';
+      const b = btn(E.cardName(state, uid) + suffix, function () {
         applyAction({ type: 'resolveChoice', player: myPlayer, uid });
       });
       wrap.appendChild(b); box.appendChild(wrap);
     });
-    if (ch.optional) btn('取消（不發動）', function () {
+    if (ch.optional) btn(
+      ch.kind === 'lookTopPick' ? '結束選取（已選' + ((ch.picked || []).length) + '張，其餘依效果處理）'
+      : ch.kind === 'destroyOrbInsteadChoice' ? '取消（照常破壞此單位）'
+      : ch.kind === 'mcTransferChoice' ? '取消（不轉移，敗北）'
+      : ch.kind === 'supportDisposition' ? '取消（支援卡進退避區）'
+      : ch.kind === 'deployBeneathChoice' ? '取消（不登場）'
+      : '取消（不發動）', function () {
       applyAction({ type: 'resolveChoice', player: myPlayer, uid: null });
     });
     return;
@@ -848,6 +1029,21 @@ function renderButtons() {
       if (sel.targetUid === uid) b.className = 'primary';
       wrap.appendChild(b); box.appendChild(wrap);
     });
+    if (sel.discardAny) {
+      const info = document.createElement('span'); info.className = 'hint';
+      info.textContent = '任意棄牌費用：已選' + sel.discardUids.length +
+        '張（點手牌增減，可0張；確認後才付費用）';
+      box.appendChild(info);
+      btn('全選符合手牌', function () {
+        const src = selectionSrcUnit(sel);
+        const filter = sel.def.cost.discardAnyNumber.filter;
+        sel.discardUids = state.players[myPlayer].hand.filter(function (uid) {
+          return !src || !filter || E.cardMatchesFilter(state, src, uid, filter);
+        });
+        render();
+      });
+      btn('清除棄牌選擇（0張）', function () { sel.discardUids = []; render(); });
+    }
     const confirmBtn = btn('確認發動[' + (sel.def.name_zh || sel.def.name_en || '效果') + ']', function () {
       const payload = {
         discardUids: sel.discardUids.slice(), flipBondIndexes: sel.flipBondIndexes.slice(),
@@ -872,6 +1068,20 @@ function renderButtons() {
   }
   const c = state.pendingCombat;
   if (c) {
+    // 必殺/迴避替代費用：列出可用替代費用（附來源卡小圖，懸停大圖+完整效果）。
+    const altKind = c.stage === 'critical' && c.attackerPlayer === myPlayer ? 'critical'
+      : c.stage === 'evade' && c.defenderPlayer === myPlayer ? 'evade' : null;
+    if (altKind) {
+      const unit = state.units[altKind === 'critical' ? c.attackerId : c.defenderId];
+      if (unit) critEvadeAltOptions(unit, altKind).forEach(function (opt) {
+        if (opt.sourceCode && DATA.cards[opt.sourceCode])
+          box.appendChild(cardEl(opt.sourceCode, { mini: true }));
+        btn((altKind === 'critical' ? '必殺攻擊' : '神速迴避') +
+          '（替代費用：' + opt.label + '）', function () {
+          applyAction({ type: altKind, player: myPlayer, uid: null, altCost: true });
+        });
+      });
+    }
     if (c.stage === 'critical' && c.attackerPlayer === myPlayer)
       btn('不宣告必殺攻擊', function () { applyAction({ type: 'critical', player: myPlayer, uid: null }); }, true);
     if (c.stage === 'evade' && c.defenderPlayer === myPlayer)
@@ -895,11 +1105,12 @@ function renderButtons() {
       const moveBtn = btn(u.tapped ? '已橫置，無法移動' : '移動至' + (u.row === 'vanguard' ? '後衛' : '前衛') + '（移動後橫置）',
         function () { applyAction({ type: 'move', player: myPlayer, unitId: u.id }); });
       moveBtn.disabled = !!u.tapped;
-      const defs = E.effectsFor(state, E.codeOf(state, E.topUid(u))).filter(function (d) { return d.trigger === 'activate'; });
-      defs.forEach(function (d, i) {
+      const defs = activateDefsOf(u); // 卡面[起]＋取得的[起]技能（tempSkills）
+      defs.forEach(function (entry, i) {
+        const d = entry.def;
         const costLabel = costLabelOf(d);
         const targetLabel = d.target && d.target.indexOf('choose') === 0 ? '・選目標' : '';
-        btn('[起] ' + (d.name_zh || d.name_en || '效果') +
+        btn((entry.acquired ? '[起・取得] ' : '[起] ') + (d.name_zh || d.name_en || '效果') +
           (costLabel ? '（費用：' + costLabel + '）' : '') + targetLabel, function () {
           if (selectionNeedsChoice(d)) startSelection(u, i, d, false);
           else applyAction({ type: 'activate', player: myPlayer, unitId: u.id, effectIndex: i });
@@ -907,7 +1118,7 @@ function renderButtons() {
       });
       if (!defs.length) {
         const s = document.createElement('span'); s.className = 'hint';
-        s.textContent = '（此單位無已自動[起]效果；未自動執行者請用手動面板）';
+        s.textContent = '（此單位目前無可發動的[起]效果）';
         box.appendChild(s);
       }
     }
@@ -954,250 +1165,6 @@ function renderButtons() {
   }
 }
 
-/* ---------- 手動操作面板（未自動執行效果的手動結算） ----------
-   engine manual kind：draw / discard / adjustPower / adjustSupport / setRange /
-   moveUnit / tap / untap / flipBond / retreatUnit / destroyUnit / breakOrb /
-   addOrb / flipOrb / recover / deployFromRetreat / handToBond / bondToHand /
-   bondToRetreat / toInfinite / infiniteToHand / deployFromHand /
-   deployFromInfinite / handToDeck / deckTopToRetreat / searchDeck /
-   shuffleDeck / opponentDiscard。本面板全數露出。
-   每個動作經 engine 寫入 log 並統一附 sourceCode（選取單位/手牌為來源卡；
-   搜尋/洗牌/對手棄牌只帶選取單位為來源，避免手牌來源卡洩漏隱藏資訊）。
-   隱藏資訊：牌組搜尋候選只呈現給搜尋者本人，對手只看到搜尋中/已選張數；
-   對手棄牌以隨機或對手自選處理，發動者不指定對手手牌內容。
-   手動修正（戰鬥力/支援力/射程）比照既有慣例：回合結束不自動清除，
-   效果結束請按清除按鈕（面板與 README 明標）。
-   介面原則：所有卡片小圖懸停看大圖+完整效果文；關鍵字半形括號（如 [起]）。 */
-function manualSourceCode() {
-  const u = selectedUnitId && state && state.units[selectedUnitId];
-  if (u) return E.codeOf(state, E.topUid(u));
-  if (selectedHandUid && state) return E.codeOf(state, selectedHandUid);
-  return null;
-}
-function manualAction(player, kind, extra, unitSourceOnly) {
-  const action = Object.assign({ type: 'manual', player, kind }, extra || {});
-  // unitSourceOnly：來源只認選取單位，不帶選取手牌（避免 log 小圖洩漏手牌）
-  const u = selectedUnitId && state && state.units[selectedUnitId];
-  const src = unitSourceOnly
-    ? (u ? E.codeOf(state, E.topUid(u)) : null)
-    : manualSourceCode();
-  if (src) action.sourceCode = src;
-  return applyAction(action);
-}
-function renderManual() {
-  const box = $('manualBtns'); box.innerHTML = '';
-  const disabledAll = !state || mode === 'aivsai' || state.phase === 'ended';
-  function group(title) {
-    const h = document.createElement('div'); h.className = 'manualGroup'; h.textContent = title;
-    box.appendChild(h);
-  }
-  function btn(label, fn, opts) {
-    opts = opts || {};
-    const b = document.createElement('button'); b.textContent = label;
-    b.disabled = disabledAll || !!opts.disabled;
-    if (opts.title) b.title = opts.title;
-    b.addEventListener('click', fn); box.appendChild(b); return b;
-  }
-  function hint(text) {
-    const d = document.createElement('div'); d.className = 'hint manualHint'; d.textContent = text;
-    box.appendChild(d);
-  }
-  if (!state) { hint('對局開始後可在此手動結算未自動執行的效果。'); return; }
-  const p = myPlayer, opp = oppPlayer();
-  const selUnit = selectedUnitId && state.units[selectedUnitId];
-  const selHandOk = selectedHandUid && state.players[p].hand.includes(selectedHandUid);
-
-  // 目前選取（來源卡/目標單位）：小圖懸停看大圖+完整效果文
-  group('選取中（來源卡 / 目標）');
-  const srcCode = manualSourceCode();
-  if (srcCode && DATA.cards[srcCode]) {
-    const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-    wrap.appendChild(cardEl(srcCode, { mini: true }));
-    const info = document.createElement('span'); info.className = 'hint';
-    info.textContent = selUnit
-      ? E.unitName(state, selUnit) + '（' + (selUnit.owner === p ? '自己' : '對手') + '・' +
-        (selUnit.row === 'vanguard' ? '前衛' : '後衛') + (selUnit.tapped ? '・橫置' : '・重置') +
-        '・戰鬥力 ' + E.unitPower(state, selUnit) +
-        '・射程 ' + E.effectiveRange(state, selUnit) +
-        (selUnit.manualPower ? '・戰鬥力手動修正 ' + (selUnit.manualPower > 0 ? '+' : '') + selUnit.manualPower : '') +
-        (selUnit.manualSupport ? '・支援力手動修正 ' + (selUnit.manualSupport > 0 ? '+' : '') + selUnit.manualSupport : '') +
-        (selUnit.manualRange ? '・射程手動修正 ' + selUnit.manualRange : '') + '）'
-      : E.cardName(state, selectedHandUid) + '（手牌）';
-    wrap.appendChild(info); box.appendChild(wrap);
-  } else {
-    hint('點場上單位（自己或對手）或手牌選取後，再按下方動作；選取卡同時作為 log 來源卡。');
-  }
-
-  group('抽牌 / 棄牌 / 費用支付');
-  btn('自己抽1', function () { manualAction(p, 'draw', { amount: 1 }); });
-  btn('自己抽2', function () { manualAction(p, 'draw', { amount: 2 }); });
-  btn('對手抽1', function () { manualAction(opp, 'draw', { amount: 1 }); },
-    { title: '未自動效果讓對手抽牌時用' });
-  btn('棄選取手牌', function () { manualAction(p, 'discard', { uid: selectedHandUid }); },
-    { disabled: !selHandOk, title: selHandOk ? '' : '先點選一張手牌' });
-  btn('選取手牌放絆區', function () { manualAction(p, 'handToBond', { uid: selectedHandUid }); },
-    { disabled: !selHandOk, title: selHandOk ? '' : '先點選一張手牌' });
-  btn('選取手牌→無限區', function () { manualAction(p, 'toInfinite', { uid: selectedHandUid }); },
-    { disabled: !selHandOk, title: selHandOk ? '' : '先點選一張手牌' });
-  btn('選取手牌登場前衛', function () { manualAction(p, 'deployFromHand', { uid: selectedHandUid, row: 'vanguard' }); },
-    { disabled: !selHandOk, title: '效果登場（免費用）手動結算' });
-  btn('選取手牌登場後衛', function () { manualAction(p, 'deployFromHand', { uid: selectedHandUid, row: 'rearguard' }); },
-    { disabled: !selHandOk, title: '效果登場（免費用）手動結算' });
-  btn('選取手牌回牌組頂', function () { manualAction(p, 'handToDeck', { uid: selectedHandUid, position: 'top' }); },
-    { disabled: !selHandOk });
-  btn('選取手牌回牌組底', function () { manualAction(p, 'handToDeck', { uid: selectedHandUid, position: 'bottom' }); },
-    { disabled: !selHandOk });
-  btn('牌組頂送退避區', function () { manualAction(p, 'deckTopToRetreat'); });
-
-  group('牌組搜尋 / 洗牌（自己的牌組 ' + state.players[p].deck.length + ' 張）');
-  btn('搜尋牌組：選1張加入手牌', function () {
-    manualAction(p, 'searchDeck', { amount: 1, destination: 'hand' }, true);
-  }, { disabled: !state.players[p].deck.length,
-       title: '看自己牌組選卡；對手只看到搜尋中/已選張數，選後自動洗牌' });
-  btn('搜尋牌組：選2張加入手牌', function () {
-    manualAction(p, 'searchDeck', { amount: 2, destination: 'hand' }, true);
-  }, { disabled: !state.players[p].deck.length, title: '可少選，結束時自動洗牌' });
-  btn('搜尋牌組：選1張登場前衛', function () {
-    manualAction(p, 'searchDeck', { amount: 1, destination: 'deployVanguard' }, true);
-  }, { disabled: !state.players[p].deck.length });
-  btn('搜尋牌組：選1張登場後衛', function () {
-    manualAction(p, 'searchDeck', { amount: 1, destination: 'deployRearguard' }, true);
-  }, { disabled: !state.players[p].deck.length });
-  btn('搜尋牌組：選1張放絆區', function () {
-    manualAction(p, 'searchDeck', { amount: 1, destination: 'bond' }, true);
-  }, { disabled: !state.players[p].deck.length });
-  btn('洗自己的牌組', function () { manualAction(p, 'shuffleDeck', null, true); });
-  btn('洗對手牌組', function () { manualAction(opp, 'shuffleDeck', null, true); },
-    { title: '未自動效果洗對手牌組時用（不看牌組內容）' });
-  hint('搜尋中對手只看到「搜尋牌組中（已選N張）」，不露卡名卡圖；選滿或按結束搜尋後自動洗牌。來源卡請先點選場上單位。');
-
-  group('對手棄牌（不指定內容）');
-  btn('對手隨機棄1張', function () {
-    manualAction(p, 'opponentDiscard', { mode: 'random', amount: 1 }, true);
-  }, { disabled: !state.players[opp].hand.length,
-       title: '隨機棄對手手牌（棄後進退避區公開）' });
-  btn('對手自選棄1張', function () {
-    manualAction(p, 'opponentDiscard', { mode: 'selfChoose', amount: 1 }, true);
-  }, { disabled: !state.players[opp].hand.length,
-       title: '由對手自己選要棄的手牌，發動者不指定內容' });
-  btn('對手自選棄2張', function () {
-    manualAction(p, 'opponentDiscard', { mode: 'selfChoose', amount: 2 }, true);
-  }, { disabled: !state.players[opp].hand.length });
-
-  group('選取單位（自己或對手）');
-  [10, 20, -10, -20].forEach(function (amt) {
-    btn('戰鬥力' + (amt > 0 ? '+' : '') + amt, function () {
-      manualAction(p, 'adjustPower', { unitId: selUnit.id, amount: amt });
-    }, { disabled: !selUnit, title: selUnit ? '' : '先點選一個單位' });
-  });
-  btn('清除戰鬥力手動修正', function () {
-    manualAction(p, 'adjustPower', { unitId: selUnit.id, amount: -selUnit.manualPower });
-  }, { disabled: !selUnit || !selUnit.manualPower });
-  [10, -10].forEach(function (amt) {
-    btn('支援力' + (amt > 0 ? '+' : '') + amt, function () {
-      manualAction(p, 'adjustSupport', { unitId: selUnit.id, amount: amt });
-    }, { disabled: !selUnit,
-         title: '以被支援單位計：該單位支援成功時加進支援加成；戰鬥中調整即時反映' });
-  });
-  btn('清除支援力手動修正', function () {
-    manualAction(p, 'adjustSupport', { unitId: selUnit.id, amount: -selUnit.manualSupport });
-  }, { disabled: !selUnit || !selUnit.manualSupport });
-  ['1', '1-2', '2', '1-3', '2-3', '3', '-'].forEach(function (r) {
-    btn('射程=' + r, function () {
-      manualAction(p, 'setRange', { unitId: selUnit.id, range: r });
-    }, { disabled: !selUnit || selUnit.manualRange === r });
-  });
-  btn('清除射程手動修正', function () {
-    manualAction(p, 'setRange', { unitId: selUnit.id, range: null });
-  }, { disabled: !selUnit || !selUnit.manualRange });
-  hint('手動修正（戰鬥力/支援力/射程）回合結束不自動清除（比照既有戰鬥力修正慣例）；效果結束請按清除。');
-  btn('移動（前衛↔後衛）', function () { manualAction(p, 'moveUnit', { unitId: selUnit.id }); },
-    { disabled: !selUnit });
-  btn('橫置', function () { manualAction(p, 'tap', { unitId: selUnit.id }); },
-    { disabled: !selUnit || selUnit.tapped });
-  btn('重置', function () { manualAction(p, 'untap', { unitId: selUnit.id }); },
-    { disabled: !selUnit || !selUnit.tapped });
-  btn('退避選取單位', function () {
-    if (confirm('手動讓「' + E.unitName(state, selUnit) + '」退避？\n（退避不觸發[被破壞時]；主人公退避不破寶玉）'))
-      manualAction(p, 'retreatUnit', { unitId: selUnit.id });
-  }, { disabled: !selUnit });
-  btn('擊破選取單位', function () {
-    if (confirm('手動擊破「' + E.unitName(state, selUnit) + '」？\n（觸發擊破結算；主人公被擊破會破寶玉）'))
-      manualAction(p, 'destroyUnit', { unitId: selUnit.id });
-  }, { disabled: !selUnit });
-
-  group('寶玉');
-  btn('破自己寶玉1個', function () {
-    if (confirm('手動破自己1個寶玉？（寶玉卡進手牌；寶玉0時無寶玉可破，不判負）'))
-      manualAction(p, 'breakOrb');
-  });
-  btn('自己寶玉+1', function () { manualAction(p, 'addOrb'); });
-  btn('破對手寶玉1個', function () {
-    if (confirm('手動破對手1個寶玉？（寶玉卡進對手手牌；寶玉0時不判負）'))
-      manualAction(opp, 'breakOrb');
-  });
-  btn('對手寶玉+1', function () { manualAction(opp, 'addOrb'); });
-  state.players[p].orbs.forEach(function (o, i) {
-    const faceUp = !!(o && o.faceUp);
-    btn('寶玉' + (i + 1) + '翻' + (faceUp ? '裏側' : '表側'), function () {
-      manualAction(p, 'flipOrb', { index: i });
-    }, { title: faceUp ? '表側寶玉' : '裏側寶玉（不露卡名）' });
-  });
-
-  // 絆清單：翻面（費用支付）/ 回手；表側絆小圖懸停看大圖，裏側不露卡名
-  group('自己的絆（' + state.players[p].bonds.length + '）');
-  if (!state.players[p].bonds.length) hint('（無絆）');
-  state.players[p].bonds.forEach(function (b, i) {
-    const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-    if (b.faceUp) wrap.appendChild(cardEl(E.codeOf(state, b.uid), { mini: true }));
-    else { const back = backEl('絆'); back.classList.add('mini'); back.title = '裏側絆'; wrap.appendChild(back); }
-    const flip = document.createElement('button');
-    flip.textContent = b.faceUp ? '翻裏側' : '翻表側'; flip.disabled = disabledAll;
-    flip.addEventListener('click', function () { manualAction(p, 'flipBond', { index: i }); });
-    const toHand = document.createElement('button');
-    toHand.textContent = '絆回手牌'; toHand.disabled = disabledAll;
-    toHand.addEventListener('click', function () { manualAction(p, 'bondToHand', { index: i }); });
-    const toRetreat = document.createElement('button');
-    toRetreat.textContent = '絆送退避'; toRetreat.disabled = disabledAll;
-    toRetreat.addEventListener('click', function () { manualAction(p, 'bondToRetreat', { index: i }); });
-    wrap.append(flip, toHand, toRetreat); box.appendChild(wrap);
-  });
-  hint('場上絆區點卡也可翻面。');
-
-  // 退避區清單：小圖（懸停大圖）+ 回收/登場（前衛/後衛），供未自動回收/登場效果
-  group('自己的退避區（' + state.players[p].retreat.length + '）');
-  if (!state.players[p].retreat.length) hint('（空）');
-  state.players[p].retreat.slice().reverse().forEach(function (uid) {
-    const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-    wrap.appendChild(cardEl(E.codeOf(state, uid), { mini: true }));
-    [['回收到手牌', 'recover', null], ['登場前衛', 'deployFromRetreat', 'vanguard'],
-     ['登場後衛', 'deployFromRetreat', 'rearguard']].forEach(function (spec) {
-      const b = document.createElement('button'); b.textContent = spec[0]; b.disabled = disabledAll;
-      b.addEventListener('click', function () {
-        manualAction(p, spec[1], spec[2] ? { uid, row: spec[2] } : { uid });
-      });
-      wrap.appendChild(b);
-    });
-    box.appendChild(wrap);
-  });
-  group('自己的無限區（' + state.players[p].infinite.length + '）');
-  if (!state.players[p].infinite.length) hint('（空）');
-  state.players[p].infinite.slice().reverse().forEach(function (uid) {
-    const wrap = document.createElement('span'); wrap.className = 'choiceCand';
-    wrap.appendChild(cardEl(E.codeOf(state, uid), { mini: true }));
-    [['回收到手牌', 'infiniteToHand', null], ['登場前衛', 'deployFromInfinite', 'vanguard'],
-     ['登場後衛', 'deployFromInfinite', 'rearguard']].forEach(function (spec) {
-      const b = document.createElement('button'); b.textContent = spec[0]; b.disabled = disabledAll;
-      b.addEventListener('click', function () {
-        manualAction(p, spec[1], spec[2] ? { uid, row: spec[2] } : { uid });
-      });
-      wrap.appendChild(b);
-    });
-    box.appendChild(wrap);
-  });
-  hint('手動操作入紀錄並附來源卡小圖，P2P 同步；隱藏資訊（對手手牌/裏側寶玉/裏側絆/牌組）不露卡名卡圖。');
-}
-
 function renderLog() {
   const box = $('log'); box.innerHTML = '';
   state.log.slice(-80).forEach(function (entry) {
@@ -1224,7 +1191,7 @@ function render() {
     '・' + (state.phase === 'ended' ? '結束' : state.players[state.active].name + ' 的回合') +
     (mode === 'p2p' ? '・P2P ' + (p2pRole === 'host' ? '房主' : '加入者') : '');
   $('prompt').textContent = promptText();
-  renderButtons(); renderManual(); renderLog();
+  renderButtons(); renderLog();
   $('statusBar').textContent = mode === 'p2p' ? ('P2P ' + (P2P.isConnected() ? '已連線' : '未連線')) :
     mode === 'aivsai' ? 'AI 對 AI 觀戰' : '單機 AI 對戰';
 }
@@ -1234,6 +1201,15 @@ function toggleCostDiscard(uid) {
   const sel = pendingCostSelection; if (!sel) return;
   const i = sel.discardUids.indexOf(uid);
   if (i >= 0) sel.discardUids.splice(i, 1);
+  else if (sel.discardAny) {
+    // 任意張：0 至全部符合 filter 的手牌皆可，確認前可自由增減/取消。
+    const src = selectionSrcUnit(sel);
+    const filter = sel.def.cost && sel.def.cost.discardAnyNumber &&
+      sel.def.cost.discardAnyNumber.filter;
+    if (!src || !filter || E.cardMatchesFilter(state, src, uid, filter))
+      sel.discardUids.push(uid);
+    else { flashPrompt('⚠ 此手牌不符合任意棄牌費用的條件'); return; }
+  }
   else if (sel.discardUids.length < sel.discardNeeded) sel.discardUids.push(uid);
   render();
 }
@@ -1725,7 +1701,7 @@ function initBuilder() {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText($('bCode').value).then(
         function () { builderMsg('牌組碼已複製到剪貼簿。'); },
-        function () { builderMsg('複製失敗，請手動複製文字框內容。'); });
+        function () { builderMsg('複製失敗，請自行複製文字框內容。'); });
     } else builderMsg('已選取牌組碼，請按 Ctrl+C 複製。');
   });
   $('bImport').addEventListener('click', function () {

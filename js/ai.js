@@ -310,11 +310,19 @@ function unitChoiceScore(state, p, u, effectType, amount) {
   switch (effectType) {
     case 'destroyTarget': case 'retreatTarget': case 'tapTarget':
     case 'boundlessTarget': case 'supportFailTarget':
+    case 'returnToHand': case 'returnToDeck': case 'unitToBond':
+    case 'unitToDeckTop': case 'cannotAttack': case 'loseSkills':
       return mine ? -value : value;
+    case 'cannotUntap':
+      return mine ? -value : (u.tapped ? value : value * 0.3);
     case 'noEvade': case 'noEvadeNonMC': case 'orbBreak': case 'powerDouble':
     case 'tempDefensePower': case 'groupProtection': case 'cannotEvadeSelf':
     case 'antiAffinity': case 'range': case 'acquireAffinity':
     case 'cannotBeAttacked': case 'immuneDestroy':
+    case 'acquireSkill': case 'acquireAllSkillsOfChosen':
+    case 'copyChosenUnit': case 'levelSkillUsable':
+    case 'immuneDestroySkillCost': case 'immuneDestroyByCostMax':
+    case 'immuneCritical': case 'noEvadeNextOwnTurn':
       return mine ? value : -value;
     case 'untapTarget': return mine ? (u.tapped ? value : -10) : -value;
     case 'power': return (amount >= 0) === mine ? value : -value;
@@ -382,7 +390,7 @@ function decideChoice(state, p) {
     case 'recoverDestination': case 'supportDisposition':
       action.uid = (ch.candidateUids || [])[0] || null; // 非空＝加入手牌/改放（收益）
       return action;
-    case 'chooseAreaDestroy': {
+    case 'chooseAreaDestroyNonMc': case 'chooseAreaDestroy': {
       // 選對自己損失小、對對手損失大的那一列（非主人公單位價值合計）
       const rowValue = function (row) {
         let mine = 0, theirs = 0;
@@ -481,6 +489,13 @@ function decideChoice(state, p) {
       const def = ch.def || {};
       const ef = def.effect || {};
       const cost = def.cost || {};
+      if (ef.type === 'interceptAttack') {
+        // 代替主人公/味方受擊：自身非主人公才接受
+        const src = ch.srcUnitId && state.units[ch.srcUnitId];
+        if (src && src.isMC) return decline();
+        action.uid = 'activate';
+        return action;
+      }
       if (ef.type === 'retreatSelf' || ef.type === 'destroySelf' ||
           ef.type === 'boundlessSelf' || ef.type === 'opponentDraw' ||
           ef.type === 'discardDownTo' || ef.type === 'ownDiscard') return decline();
@@ -495,8 +510,251 @@ function decideChoice(state, p) {
       action.uid = 'activate';
       return action;
     }
+    case 'bondToRetreatChoice': {
+      // 送裏側絆優先，其次低價值表側絆
+      const bonds = state.players[p].bonds;
+      const faceUpOf = function (uid) {
+        const b = bonds.find(function (x) { return x.uid === uid; });
+        return !!(b && b.faceUp);
+      };
+      let best = null, bestScore = 1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        const sc = (faceUpOf(uid) ? 1000 : 0) + cardValue(E.cardOf(state, uid));
+        if (sc < bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'sacrificeChoice': {
+      // 犧牲最不重要的一張（手牌/絆/寶玉皆可，寶玉價值最高避免）
+      const plx = state.players[p];
+      let best = null, bestScore = 1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        let sc = cardValue(E.cardOf(state, uid));
+        if (plx.orbs.some(function (o) {
+          return (typeof o === 'string' ? o : o && o.uid) === uid; })) sc += 500;
+        const b = plx.bonds.find(function (x) { return x.uid === uid; });
+        if (b) sc += b.faceUp ? 200 : 50;
+        if (sc < bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'handToBondFaceDownChoice':
+      action.uid = pickDiscardUid(state, p, ch.candidateUids) ||
+        (ch.candidateUids || [])[0] || null;
+      return action;
+    case 'deployOrHandChoice': case 'deployOrStackChoice':
+    case 'bottomDeployOrStack':
+      // 登場優先（不選＝入手/疊放）
+      action.uid = (ch.candidateUids || [])[0] || null;
+      return action;
+    case 'chooseMcTop': {
+      let best = null, bestScore = -1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        const c = E.cardOf(state, uid);
+        const sc = num(c.attack) + num(c.support) * 0.5;
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'lookTopPick': {
+      const picked = ch.picked || [];
+      const limit = ch.pickExact || ch.pickMax || 1;
+      if (picked.length >= limit) return decline();
+      let best = null, bestScore = -1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        if (picked.includes(uid)) return;
+        const sc = cardValue(E.cardOf(state, uid));
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      if (!best) return decline();
+      // 可選且已拿夠好牌就結束，避免把爛牌也拿進手
+      if (ch.optional && picked.length && bestScore < 40) return decline();
+      action.uid = best;
+      return action;
+    }
+    case 'orderTop': {
+      // 先選＝最上方：高支援先抽到
+      let best = null, bestScore = -1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        const c = E.cardOf(state, uid);
+        const sc = num(c.support) * 2 + cardValue(c) * 0.2;
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'guessCard': {
+      // 無公開資訊可依據：以回合/手牌數做確定性猜測（不看 truth）
+      const cands = ch.candidateUids || [];
+      const seed = state.turn * 7 + state.players[p].hand.length * 3 +
+        state.players[1 - p].hand.length;
+      action.uid = cands[seed % cands.length] || null;
+      return action;
+    }
+    case 'chooseAffinity': {
+      // 選味方已有最多單位具備的屬性（或第一個）
+      const cands = ch.candidateUids || [];
+      let best = cands[0] || null, bestN = -1;
+      cands.forEach(function (aff) {
+        const n = E.unitsOf(state, p).filter(function (u) {
+          return E.affinitiesOf && E.affinitiesOf(state, u).includes(aff);
+        }).length;
+        if (n > bestN) { bestN = n; best = aff; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'discardAnyThen': {
+      // 棄低價值手牌換抽牌，至多棄 2 張且保留至少 2 張手牌
+      if ((ch.discarded || 0) >= 2 || state.players[p].hand.length <= 2) {
+        return decline();
+      }
+      const pick = pickDiscardUid(state, p, ch.candidateUids);
+      if (!pick || cardValue(E.cardOf(state, pick)) >= 90) return decline();
+      action.uid = pick;
+      return action;
+    }
+    case 'opponentChooseDeploy': {
+      // 讓對手登場最弱的一張
+      let best = null, bestScore = 1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        const sc = cardValue(E.cardOf(state, uid));
+        if (sc < bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'descendingOrb':
+      action.uid = (ch.candidateUids || [])[0] || null;
+      return action;
+    case 'supportReplaceHand': {
+      // 換上高支援力手牌（同名支援失敗者不換）
+      let best = null, bestScore = -1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        const c = E.cardOf(state, uid);
+        const sc = num(c.support) * 2 + cardValue(c) * 0.1;
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'deployOrStack': case 'supportHandOrDeploy':
+      // 不選＝登場/疊放，預設接受登場（uid 非空）
+      action.uid = 'activate';
+      return action;
+    case 'revealTopBond': case 'revealTopDeploy':
+      action.uid = 'activate';
+      return action;
+    case 'lookOpponentTop': {
+      // 把對手最差的牌放回牌組頂，好牌送退避
+      let worst = null, worstScore = 1e9;
+      (ch.candidateUids || ch.uids || []).forEach(function (uid) {
+        const sc = cardValue(E.cardOf(state, uid));
+        if (sc < worstScore) { worstScore = sc; worst = uid; }
+      });
+      action.uid = worst;
+      return action;
+    }
+    case 'revealHandToBond': {
+      if (state.players[p].bonds.length >= 7 ||
+          state.players[p].hand.length <= 3) return decline();
+      action.uid = pickDiscardUid(state, p, ch.candidateCardUids ||
+        ch.candidateUids);
+      return action.uid ? action : decline();
+    }
+    case 'handToBondOrBondToHand': {
+      if (state.players[p].hand.length > 4 &&
+          state.players[p].bonds.length < 7) {
+        action.uid = pickDiscardUid(state, p, ch.candidateCardUids ||
+          ch.candidateUids);
+        return action.uid ? action : decline();
+      }
+      return decline(); // 不發動＝絆卡入手
+    }
+    case 'bondToHand': {
+      let best = null, bestScore = -1e9;
+      (ch.candidateCardUids || ch.candidateUids || []).forEach(
+        function (uid) {
+          const sc = cardValue(E.cardOf(state, uid));
+          if (sc > bestScore) { bestScore = sc; best = uid; }
+        });
+      action.uid = best;
+      return action;
+    }
+    case 'destroyEnemyOrOrb': {
+      // 優先破壞高價值非主人公敵方；無敵方才破寶玉
+      let best = null, bestScore = -1e9;
+      (ch.candidateUnitIds || []).forEach(function (id) {
+        const u = state.units[id];
+        if (!u) return;
+        const sc = targetValue(state, p, u);
+        if (sc > bestScore) { bestScore = sc; best = id; }
+      });
+      if (best) { action.unitId = best; return action; }
+      action.uid = (ch.candidateCardUids || [])[0] || null;
+      return action;
+    }
+    case 'tapChosenAllies': {
+      // 橫置低價值味方換破壞敵方，至多 2 名且保留未橫置攻擊者
+      if ((ch.tappedCount || 0) >= 2) return decline();
+      const enemies = E.unitsOf(state, 1 - p).filter(function (u) {
+        return !u.isMC; });
+      if (!enemies.length) return decline();
+      let best = null, bestScore = 1e9;
+      (ch.candidateUnitIds || []).forEach(function (id) {
+        const u = state.units[id];
+        if (!u || u.isMC) return;
+        const sc = E.unitPower(state, u);
+        if (sc < bestScore) { bestScore = sc; best = id; }
+      });
+      if (!best) return decline();
+      action.unitId = best;
+      return action;
+    }
+    case 'recoverAndStack': {
+      let best = null, bestScore = -1e9;
+      (ch.candidateCardUids || []).forEach(function (uid) {
+        const sc = cardValue(E.cardOf(state, uid));
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best;
+      return action;
+    }
+    case 'chooseTarget': case 'chooseTargetCard': {
+      if (ch.candidateUnitIds && ch.candidateUnitIds.length) {
+        let best = null, bestScore = -1e9;
+        ch.candidateUnitIds.forEach(function (id) {
+          const u = state.units[id];
+          if (!u) return;
+          const sc = u.owner === p ? E.unitPower(state, u)
+            : targetValue(state, p, u);
+          if (sc > bestScore) { bestScore = sc; best = id; }
+        });
+        action.unitId = best;
+      } else if (ch.candidateCardUids && ch.candidateCardUids.length)
+        action.uid = ch.candidateCardUids[0];
+      else action.uid = ch.optional ? null : 'activate';
+      return action;
+    }
+    case 'revealHandSupport': case 'deployBeneathChoice':
+    case 'stackSameNameChoice': case 'destroyOrbInsteadChoice':
+    case 'mcTransferChoice': {
+      // accept beneficial dispositions; pick highest-value candidate card
+      let best = null, bestScore = -1e9;
+      (ch.candidateUids || []).forEach(function (uid) {
+        let sc = 0;
+        try { sc = cardValue(E.cardOf(state, uid)); } catch (e) { sc = 0; }
+        if (sc > bestScore) { bestScore = sc; best = uid; }
+      });
+      action.uid = best || (ch.candidateUids || [])[0] || 'activate';
+      return action;
+    }
     default:
       if (ch.candidateUnitIds && ch.candidateUnitIds.length) action.unitId = ch.candidateUnitIds[0];
+      else if (ch.candidateCardUids && ch.candidateCardUids.length) action.uid = ch.candidateCardUids[0];
       else if (ch.candidateUids && ch.candidateUids.length) action.uid = ch.candidateUids[0];
       else action.uid = null;
       return action;
@@ -511,7 +769,9 @@ function decideChoice(state, p) {
    chooseInfiniteCard/chooseHandOrRetreatCard 與 targetCount {upTo}。 */
 const AI_CARD_TARGETS = ['chooseRetreatCard', 'chooseHandCard', 'chooseBondCard',
   'chooseDeckCard', 'chooseOrbCard', 'chooseOpponentOrbCard',
-  'chooseInfiniteCard', 'chooseHandOrRetreatCard'];
+  'chooseInfiniteCard', 'chooseHandOrRetreatCard', 'chooseAnyOrbCard',
+  'chooseOpponentBondCard', 'chooseOpponentRetreatCard',
+  'chooseOpponentInfiniteCard'];
 function effectStrength(state, p, ef, def) {
   const t = ef && ef.type;
   if (!t) return { useful: false, strong: false };
@@ -530,7 +790,12 @@ function effectStrength(state, p, ef, def) {
   }
   const strong = ['draw', 'destroyTarget', 'addOrb', 'opponentDiscard',
     'opponentRandomDiscard', 'recoverToHand', 'deckToHand', 'boundlessTarget',
-    'deployChosen', 'bondSelfDeploy'].includes(t);
+    'deployChosen', 'bondSelfDeploy', 'winGame', 'destroyOpponentMC',
+    'transferMC', 'returnToHand', 'returnToDeck', 'unitToBond',
+    'opponentChooseDestroyOwn', 'opponentBondToRetreat',
+    'opponentSacrificeChoice', 'deployOrHandChoice', 'deployOrStackChoice',
+    'stackOnTopChosenAlly', 'mcStackTopToRetreat',
+    'descendingEffects'].includes(t);
   if (strong) return { useful: true, strong: true };
   switch (t) {
     case 'power': {
@@ -539,7 +804,7 @@ function effectStrength(state, p, ef, def) {
       const enemyTgt = tgt === 'chooseEnemy' || tgt === 'allEnemies';
       return { useful: amt !== 0 && (enemyTgt ? amt < 0 : amt > 0), strong: Math.abs(amt) >= 30 };
     }
-    case 'destroyAll': case 'destroyAreaChoice': {
+    case 'destroyAll': case 'destroyAreaChoice': case 'destroyAllUnits': {
       let mine = 0, theirs = 0;
       Object.values(state.units).forEach(function (u) {
         if (u.isMC) return;
@@ -572,7 +837,46 @@ function effectStrength(state, p, ef, def) {
         'recoverChoiceHandOrTop', 'addChosenToOrbs', 'opponentRevealHand',
         'supportFailTarget', 'groupProtection', 'tempDefensePower',
         'powerDouble', 'stackSameNameAsChosen', 'acquireAffinity',
-        'cannotBeAttacked', 'immuneDestroy', 'moveAllToRow'].includes(t);
+        'cannotBeAttacked', 'immuneDestroy', 'moveAllToRow',
+        'revealTop', 'lookTop', 'guessCard', 'restriction', 'cannotUntap',
+        'cannotAttack', 'loseSkills', 'acquireSkill',
+        'acquireAllSkillsOfChosen', 'copyChosenUnit', 'chooseAffinityAcquire',
+        'levelSkillUsable', 'noEvadeNextOwnTurn', 'immuneDestroySkillCost',
+        'immuneDestroyByCostMax', 'immuneCritical', 'deployCostSetAll',
+        'orbToBond', 'orbToRetreat', 'orbToDeckTop', 'flipAllOrbs',
+        'drawUntil', 'opponentDiscardDownTo', 'opponentBondDownTo',
+        'handReturnDeckDrawSame', 'moveSelfToNamedRow',
+        'moveSelfToAffinityArea', 'moveSelfToRow', 'moveChosenToSourceRow',
+        'stackUnderChosenAllyCard', 'recoverOrDrawIfBoundlessEmpty',
+        'retreatSameNameToBoundless', 'opponentHandRandom',
+        'discardAnyDrawPer', 'destroyPerCostDiscard', 'powerPerCostCount',
+        'bothRevealTopBoundless', 'bothRevealTop', 'bothDiscardThenDraw',
+        'bothDraw', 'optionalPayEffect', 'opponentMayPay', 'ownRandomDiscard',
+        'powerSameNameAsRevealed', 'moveSameSymbolAsRevealed',
+        'shuffleDeck', 'shuffleOpponentDeck', 'untapAll',
+        'opponentRetreatSameNameToDeckTop', 'opponentHandToOrbOptional',
+        'opponentHandToBondFaceDown', 'handToBondFaceDown',
+        'bondToRetreatChosen', 'chooseOrbRevealCond',
+        'opponentChooseDeployBoundless', 'revealBottomDeployOrStack',
+        'boundlessAllSameNameAsRevealed', 'destroyAllSameCostAsRevealed',
+        'addTopToBondAmount', 'handToDeck', 'handToDeckTop',
+        'recoverToDeckBottom', 'boundlessChosen', 'drawPerDestroyed',
+        'interceptAttack', 'supportReplace', 'supportSkillNegate',
+        'supportForceFail', 'supportSkillBan', 'deploySelfOrStackNamed',
+        'stackSelfOnNamedAlly', 'deckChosenToBond', 'opponentHandToDeckTop',
+        'revealOpponentTopRecoverLowerCost', 'revealTopNameDestroyDefender',
+        'revealTopMayBond', 'revealTopMayDeploy', 'revealTopDestroySameCost',
+        'revealTopNameDestroyPer', 'handSizeDiscardBoth', 'lookOpponentTop',
+        'revealHandToBondFaceDown', 'stackNamedUnderNamed',
+        'handToBondOrBondToHand', 'supportHandOrDeploy', 'destroyEnemyOrOrb',
+        'tapChosenAlliesDestroyPer', 'retreatToDeckTop', 'stackChosenOnSelf',
+        'deckStackUnderSelf', 'supportToHand', 'deploySupportCard',
+        'destroyAllEnemiesExceptDefending', 'destroyOrbOrEnemies',
+        'recoverAndStackSameMC', 'flipChosenBond', 'addTopToOrbs',
+        'treatNameAlso', 'loseAffinityRange', 'cannotEvadeSelf',
+        'opponentDiscardPerDestroyed', 'opponentDiscardPerReturned',
+        'drawPerRevealedCostMin', 'unitToDeckTop', 'lookAtOrbs',
+        'revealOnly'].includes(t);
       return { useful, strong: false };
     }
   }
@@ -628,11 +932,31 @@ function tryActivate(state, p, act, srcUnit, def, baseAction, gate) {
     (cost.sendFaceDownBondToRetreat || 0) + (cost.sendFaceUpBondToRetreat || 0);
   if (sendBondNeed && state.players[p].bonds.length - sendBondNeed < 3 && !strong) return false;
   if (cost.destroyOrb && state.players[p].orbs.length - cost.destroyOrb < 2) return false;
+  if (cost.tapAllOtherAllies &&
+      E.unitsOf(state, p).filter(function (u) { return u !== srcUnit && !u.tapped; }).length < 1) return false;
+  if (cost.discardAllHand && state.players[p].hand.length < 1) return false;
+  if (cost.sendOrbToRetreat &&
+      state.players[p].orbs.length - cost.sendOrbToRetreat < 1) return false;
+  if (cost.boundlessSelf) return false; // 自身送無限區不主動
   const action = Object.assign({}, baseAction);
   // 選目標指定（卡片/單位，含 upTo 多選）
   if (def.target && def.target.indexOf('choose') === 0) {
-    const upTo = (def.targetCount && typeof def.targetCount === 'object')
+    let upTo = (def.targetCount && typeof def.targetCount === 'object')
       ? def.targetCount.upTo : null;
+    if (upTo == null && def.targetCount && def.targetCount.upToPer) {
+      const per = def.targetCount.upToPer;
+      if (per === 'faceUpOrbs') upTo = state.players[p].orbs.filter(function (o) {
+        return typeof o === 'object' && o.faceUp; }).length;
+      else if (per === 'orbs') upTo = state.players[p].orbs.length;
+      else if (per === 'bondsDiv4') upTo = Math.floor(state.players[p].bonds.length / 4);
+      else if (per === 'classChangedAllies' || per === 'leveledAllies' ||
+               per === 'otherLeveledAllies') {
+        upTo = E.unitsOf(state, p).filter(function (u) {
+          return u.stack.length > 1 && (per !== 'otherLeveledAllies' || u !== srcUnit);
+        }).length;
+      } else upTo = 1;
+      if (upTo < 1) return false;
+    }
     const multi = def.targetCount === 'any' || upTo != null || (def.targetCount || 1) > 1;
     const exact = multi && upTo == null && def.targetCount !== 'any'
       ? def.targetCount : null;
@@ -716,6 +1040,21 @@ function tryActivate(state, p, act, srcUnit, def, baseAction, gate) {
              (state.players[p].bonds[b].faceUp ? 1 : 0);
     });
     action.sendBondIndexes = poolIdx.slice(0, sendBondNeed);
+  }
+  if (cost.discardAnyNumber) {
+    const pool = state.players[p].hand.filter(function (uid) {
+      return uid !== gate.consumeUid &&
+        (!E.cardMatchesFilter || E.cardMatchesFilter(state, srcUnit, uid,
+          cost.discardAnyNumber.filter));
+    });
+    const sorted = pool.slice().sort(function (a, b) {
+      return cardValue(E.cardOf(state, a)) - cardValue(E.cardOf(state, b));
+    });
+    // 棄至多 2 張低價值卡（效果多為每張換收益）
+    action.discardUids = sorted.filter(function (uid) {
+      return cardValue(E.cardOf(state, uid)) < 80;
+    }).slice(0, 2);
+    if (!action.discardUids.length && t === 'destroyPerCostDiscard') return false;
   }
   if (cost.tapAlly && E.costTapAllyCandidates) {
     const pool = E.costTapAllyCandidates(state, srcUnit, cost.tapAlly);
@@ -848,6 +1187,8 @@ function actionPhase(state, p, act) {
     if (state.phase !== 'action' || state.pendingChoice) return;
     if (!state.units[u.id]) return;
     const defs = E.effectsFor(state, E.codeOf(state, E.topUid(u))).filter(function (d) { return d.trigger === 'activate'; });
+    (u.tempSkills || []).forEach(function (ts) {
+      if (ts.def.trigger === 'activate') defs.push(ts.def); });
     defs.forEach(function (d, i) {
       if (state.phase !== 'action' || state.pendingChoice || !state.units[u.id]) return;
       if (d.oncePerTurn && u.usedEffects && u.usedEffects[d.id] === state.turn + ':' + state.active) return;

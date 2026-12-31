@@ -63,15 +63,13 @@ select,input{background:var(--panel2);color:var(--text);border:1px solid var(--b
 .card.mini .cname{font-size:.6rem;min-height:0}
 .colorBand{height:.45rem;border-radius:.25rem;margin-bottom:.3rem}
 #side{display:flex;flex-direction:column;gap:.7rem;position:sticky;top:.6rem}
-#cardDetail,#manualPanel,#logWrap{background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.7rem}
+#cardDetail,#logWrap{background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.7rem}
 #cardDetail .bigCard{width:150px;height:210px;margin:0 auto .5rem}
 #cardDetail h4{margin:.3rem 0}
 .skill{border-top:1px solid var(--border);padding:.4rem 0;font-size:.88rem}
 .skill .en{color:var(--muted)}
 .tag{display:inline-block;border-radius:.3rem;padding:.05rem .4rem;font-size:.75rem;font-weight:700}
-.tag.auto{background:var(--ok);color:#06251a}.tag.manual{background:var(--danger);color:#fff}
-#manualBtns{display:flex;gap:.4rem;flex-wrap:wrap}
-#manualBtns button{font-size:.85rem;padding:.35rem .55rem}
+.tag.auto{background:var(--ok);color:#06251a}.tag.unimplemented{background:var(--danger);color:#fff}
 #log{max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:.35rem;font-size:.86rem}
 .logRow{display:flex;gap:.45rem;align-items:flex-start;border-bottom:1px solid rgba(255,255,255,.05);padding-bottom:.3rem}
 .logRow .who{color:var(--accent2);font-weight:700;white-space:nowrap}
@@ -117,12 +115,6 @@ textarea{background:var(--panel2);color:var(--text);border:1px solid var(--borde
 .choiceCand{display:inline-flex;gap:.3rem;align-items:center;margin:.15rem .3rem .15rem 0;vertical-align:top}
 .choiceCand .card.mini{flex:none}
 
-/* ---- 手動操作面板分組（phase4-B） ---- */
-.manualGroup{width:100%;font-weight:800;color:var(--accent);font-size:.85rem;margin-top:.45rem;border-top:1px solid var(--border);padding-top:.4rem}
-.manualGroup:first-child{margin-top:0;border-top:none;padding-top:0}
-.manualHint{width:100%}
-#manualPanel .hint{margin:.15rem 0}
-
 /* ---- 版面修正（phase5 目視檢查）：選單標籤擠壓、場地紙字疊字、整頁超高 ---- */
 /* 1) 選單：標籤固定寬不換行，下拉可縮放；窄寬改上下排列 */
 .menuCard label{display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:.5rem;align-items:center;white-space:nowrap}
@@ -149,9 +141,9 @@ textarea{background:var(--panel2);color:var(--text);border:1px solid var(--borde
    且 #game 是 grid、列高 auto，#boardWrap/#side 高度同樣由內容決定，
    .playerArea 的 flex:1 1 0 因此從未被壓縮。修法：對戰時（桌機）body 鎖定 100dvh
    且 overflow:hidden、grid 列高 minmax(0,1fr)，整條高度鏈才真正封頂；
-   選單/組牌器（#game hidden）維持整頁捲動。卡片改 8.6vh：
+   選單/組牌器（#game hidden）維持整頁捲動。卡片 9.0vh（phase6 移除右側面板後適度放大）：
    縱向共疊 5 張卡高（雙方各 2 列＋手牌），11.5vh 在 959px 高必然爆屏。 */
-:root{--cardW:clamp(52px,min(8.6vh,15vw),84px);--cardH:calc(var(--cardW)*1.402);--miniW:clamp(28px,3.8vh,38px)}
+:root{--cardW:clamp(52px,min(9.0vh,15vw),88px);--cardH:calc(var(--cardW)*1.402);--miniW:clamp(28px,4.0vh,40px)}
 body{display:flex;flex-direction:column;min-height:100dvh}
 header{flex:none;padding:.35rem 1rem}
 header h1{font-size:1.05rem}
@@ -169,9 +161,8 @@ header h1{font-size:1.05rem}
 .rows{gap:.4rem}
 .zoneBox{min-height:0;padding:.3rem}
 #side{position:static;min-height:0;overflow:hidden}
-#cardDetail{flex:none;max-height:52%;overflow-y:auto}
-#cardDetail .bigCard{width:auto;height:min(210px,26vh);aspect-ratio:150/210}
-#manualPanel{flex:none;max-height:32%;overflow-y:auto}
+#cardDetail{flex:none;max-height:60%;overflow-y:auto}
+#cardDetail .bigCard{width:auto;height:min(252px,30vh);aspect-ratio:150/210}
 #logWrap{flex:1;min-height:0;display:flex;flex-direction:column}
 #log{flex:1;min-height:0;max-height:none}
 @media (min-width:901px){
@@ -184,7 +175,6 @@ header h1{font-size:1.05rem}
   .playerArea{flex:none;overflow:visible}
   .zones{grid-template-columns:1fr}
   #side{overflow:visible}
-  #manualPanel{max-height:none;overflow:visible}
   #log{max-height:340px}
   #handArea{position:sticky;bottom:0;z-index:6;box-shadow:0 -4px 14px rgba(0,0,0,.45)}
 }

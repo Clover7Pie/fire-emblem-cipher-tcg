@@ -43,7 +43,15 @@ function sameNameKey(card) {
 }
 /* 同名上限：deckLimit 欄位不存在 → 4；為 null → 不限（Infinity）；為數字 → 該數字。 */
 function deckLimitOf(card) {
-  if (!card || typeof card !== 'object' || !('deckLimit' in card) || card.deckLimit === undefined)
+  if (!card || typeof card !== 'object') return MAX_SAME_NAME;
+  // SPEC deck-unlimited in skill text (e.g. Legion B15-041HN, Necrodragon
+  // B09-048HN) even when cards.json has no deckLimit field.
+  var skills = Array.isArray(card.skills) ? card.skills : [];
+  for (var i = 0; i < skills.length; i++) {
+    var tx = str(skills[i] && (skills[i].text_en || skills[i].text || ''));
+    if (/5 or more (copies|cards)[^.]*in your Deck/i.test(tx)) return Infinity;
+  }
+  if (!('deckLimit' in card) || card.deckLimit === undefined)
     return MAX_SAME_NAME;
   if (card.deckLimit === null) return Infinity;
   var n = Number(card.deckLimit);
