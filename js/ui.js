@@ -27,6 +27,7 @@ let aiTimer = null, boardBgOn = true;
 let p2pRole = null, myDeckPayload = null, guestDeckPayload = null; // serializeDeck() 結果（卡號+張數+主人公）
 let customDecks = []; // [{id,name,mc,cards:[{code,count}]}]，localStorage 保存
 let builder = { id: null, name: '', mc: null, counts: {} }; // counts: code -> count
+let builderDirty = false; // 組牌器有未存檔修改時，對戰改用目前組的牌組（須合法）
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function deckById(id) { return DATA.decks.find(function (d) { return d.id === id; }) || DATA.decks[0]; }
@@ -62,6 +63,19 @@ function resolveSelection(selId, mcSelId) {
   const effective = { id: def.id, name: def.name, mc: mcOverride || def.mc, cards: def.cards };
   return { def: effective, mcOverride, label: def.name || def.id, validation: D.validateDeck(DATA.cards, effective) };
 }
+/* 對戰用「你的牌組」：組牌器有未存檔修改時用目前組的牌組，否則用選單選的牌組。 */
+function mineSelection() {
+  if (builderDirty) {
+    const def = builderDef();
+    return { def, mcOverride: null, label: def.name || '目前組牌', validation: D.validateDeck(DATA.cards, def) };
+  }
+  return resolveSelection('deckP1', 'deckP1Mc');
+}
+function checkMineLegal() {
+  const r = mineSelection();
+  return r.validation.ok ? null
+    : '你的牌組不合法：' + r.validation.errors.join('；') + '（在組牌器修正，或改選上方合法牌組）';
+}
 function deckOptionLabel(def, isCustom) {
   const total = D.totalCount(def);
   const v = D.validateDeck(DATA.cards, def);
@@ -70,8 +84,8 @@ function deckOptionLabel(def, isCustom) {
 }
 function refreshDeckSelects(keepValues) {
   const prev = {};
-  ['deckP1', 'deckP2', 'deckP2p'].forEach(function (id) { prev[id] = $(id).value; });
-  ['deckP1', 'deckP2', 'deckP2p'].forEach(function (id, i) {
+  ['deckP1', 'deckP2'].forEach(function (id) { prev[id] = $(id).value; });
+  ['deckP1', 'deckP2'].forEach(function (id, i) {
     const sel = $(id); sel.innerHTML = '';
     DATA.decks.forEach(function (d) {
       const o = document.createElement('option');
@@ -91,7 +105,7 @@ function refreshDeckSelects(keepValues) {
   });
   $('customDeckSummary').textContent = customDecks.length
     ? '已存 ' + customDecks.length + ' 副自訂牌組，可在上方牌組選單選用。'
-    : '尚無自訂牌組，開啟組牌器組一副吧。';
+    : '尚無自訂牌組，直接在下方組一副吧。';
 }
 /* 主人公選單：預設主人公 + 牌組內所有費用1的卡（起始牌組也可改主人公）。 */
 function refreshMcSelect(deckSelId, mcSelId) {
@@ -1262,7 +1276,7 @@ function backToMenu() {
   state = null; pendingCostSelection = null;
   $('game').classList.add('hidden');
   $('menu').classList.remove('hidden');
-  $('statusBar').textContent = '選擇模式開始對戰';
+  $('statusBar').textContent = '大廳：直接組牌，右上角開始對戰';
 }
 
 /* ---------- menu wiring ---------- */
@@ -1275,13 +1289,16 @@ function checkSelectionsLegal(pairs) {
   return null;
 }
 function wire() {
-  ['deckP1', 'deckP2', 'deckP2p'].forEach(function (id) {
-    $(id).addEventListener('change', function () { refreshMcSelect(id, id + 'Mc'); });
+  ['deckP1', 'deckP2'].forEach(function (id) {
+    $(id).addEventListener('change', function () {
+      refreshMcSelect(id, id + 'Mc');
+      if (id === 'deckP1') loadBuilderFromSelection(); // 選牌組即載入組牌器編輯
+    });
   });
   $('startAi').addEventListener('click', function () {
-    const bad = checkSelectionsLegal([['deckP1', 'deckP1Mc', '你'], ['deckP2', 'deckP2Mc', 'AI']]);
-    if (bad) { $('statusBar').textContent = '⚠ ' + bad + '（請到組牌器修正後再存檔）'; return; }
-    const mine = resolveSelection('deckP1', 'deckP1Mc'), ai = resolveSelection('deckP2', 'deckP2Mc');
+    const bad = checkMineLegal() || checkSelectionsLegal([['deckP2', 'deckP2Mc', 'AI']]);
+    if (bad) { $('statusBar').textContent = '⚠ ' + bad; return; }
+    const mine = mineSelection(), ai = resolveSelection('deckP2', 'deckP2Mc');
     const fp = $('firstPlayer').value;
     startGame({
       mode: 'ai', myPlayer: 0, deckDefs: [mine.def, ai.def], mcOverrides: [mine.mcOverride, ai.mcOverride],
@@ -1291,9 +1308,9 @@ function wire() {
     });
   });
   $('startAiVsAi').addEventListener('click', function () {
-    const bad = checkSelectionsLegal([['deckP1', 'deckP1Mc', 'AI-1'], ['deckP2', 'deckP2Mc', 'AI-2']]);
-    if (bad) { $('statusBar').textContent = '⚠ ' + bad + '（請到組牌器修正後再存檔）'; return; }
-    const a = resolveSelection('deckP1', 'deckP1Mc'), b = resolveSelection('deckP2', 'deckP2Mc');
+    const bad = checkMineLegal() || checkSelectionsLegal([['deckP2', 'deckP2Mc', 'AI-2']]);
+    if (bad) { $('statusBar').textContent = '⚠ ' + bad; return; }
+    const a = mineSelection(), b = resolveSelection('deckP2', 'deckP2Mc');
     startGame({
       mode: 'aivsai', myPlayer: 0, deckDefs: [a.def, b.def], mcOverrides: [a.mcOverride, b.mcOverride],
       seed: Math.floor(Math.random() * 1e9), firstPlayer: 0, names: ['AI-1', 'AI-2'],
@@ -1307,7 +1324,7 @@ function wire() {
   });
   $('restartBtn').addEventListener('click', function () {
     if (mode === 'p2p' && p2pRole === 'host' && P2P.isConnected() && myDeckPayload && guestDeckPayload &&
-        confirm('以相同牌組重開一局？（取消則回選單）')) {
+        confirm('以相同牌組重開一局？（取消則回大廳）')) {
       const msg = { kind: 'start', seed: Math.floor(Math.random() * 1e9), decks: [myDeckPayload, guestDeckPayload], firstPlayer: Math.random() < 0.5 ? 0 : 1 };
       P2P.send(msg);
       startGame({ mode: 'p2p', myPlayer: 0, deckDefs: msg.decks, seed: msg.seed, firstPlayer: msg.firstPlayer, names: ['你（房主）', '對手'] });
@@ -1319,9 +1336,9 @@ function wire() {
   /* P2P：開局傳完整牌組內容（卡號+張數+主人公），雙方都驗證合法性，不合法拒絕開局。
      對手手牌仍只顯示張數（renderHand 只畫自己的手牌）。 */
   $('hostBtn').addEventListener('click', async function () {
-    const bad = checkSelectionsLegal([['deckP2p', 'deckP2pMc', '你']]);
-    if (bad) { $('p2pStatus').textContent = '⚠ ' + bad + '（請到組牌器修正後再存檔）'; return; }
-    myDeckPayload = D.serializeDeck(resolveSelection('deckP2p', 'deckP2pMc').def);
+    const bad = checkMineLegal();
+    if (bad) { $('p2pStatus').textContent = '⚠ ' + bad; return; }
+    myDeckPayload = D.serializeDeck(mineSelection().def);
     guestDeckPayload = null; p2pRole = 'host';
     const code = P2P.genCode();
     $('roomCodeOut').textContent = code;
@@ -1336,9 +1353,9 @@ function wire() {
   $('joinBtn').addEventListener('click', async function () {
     const code = $('joinCode').value.trim();
     if (!/^\d{4}$/.test(code)) { $('p2pStatus').textContent = '請輸入 4 位數房間碼'; return; }
-    const bad = checkSelectionsLegal([['deckP2p', 'deckP2pMc', '你']]);
-    if (bad) { $('p2pStatus').textContent = '⚠ ' + bad + '（請到組牌器修正後再存檔）'; return; }
-    myDeckPayload = D.serializeDeck(resolveSelection('deckP2p', 'deckP2pMc').def);
+    const bad = checkMineLegal();
+    if (bad) { $('p2pStatus').textContent = '⚠ ' + bad; return; }
+    myDeckPayload = D.serializeDeck(mineSelection().def);
     guestDeckPayload = null; p2pRole = 'guest';
     $('p2pStatus').textContent = '加入房間 ' + code + ' 中…';
     try {
@@ -1421,10 +1438,18 @@ function setBuilderFromDef(def, keepId) {
   renderBuilder();
 }
 function builderMsg(msg) { $('bMsg').textContent = msg; }
+function loadBuilderFromSelection() {
+  const v = $('deckP1').value;
+  const def = selectionDef(v);
+  setBuilderFromDef(def, v.indexOf('custom:') === 0);
+  builderDirty = false;
+  renderBuilder();
+}
 function changeBuilderCount(code, delta) {
   const next = (builder.counts[code] || 0) + delta;
   if (next <= 0) delete builder.counts[code]; else builder.counts[code] = Math.min(next, 99);
   if (builder.mc && !builder.counts[builder.mc]) builder.mc = null;
+  builderDirty = true;
   renderBuilder();
 }
 function cardMetaLine(c, code) {
@@ -1446,6 +1471,8 @@ function countBtns(code) {
   return wrap;
 }
 function renderBuilder() {
+  const dh = $('builderDirtyHint');
+  if (dh) dh.textContent = builderDirty ? '組牌器有未存檔修改：對戰將使用目前組的牌組（須合法）。' : '';
   if (!DATA) return;
   const def = builderDef();
   const v = D.validateDeck(DATA.cards, def);
@@ -1482,7 +1509,7 @@ function renderBuilder() {
       mcBtn.disabled = builder.mc === code;
       mcBtn.addEventListener('click', function () {
         if (!builder.counts[code]) builder.counts[code] = 1;
-        builder.mc = code; renderBuilder();
+        builder.mc = code; builderDirty = true; renderBuilder();
       });
       row.appendChild(mcBtn);
     }
@@ -1539,7 +1566,7 @@ function renderBuilder() {
     row.appendChild(info);
     if (Number(c.deployCost) === 1 && builder.mc !== e.code) {
       const mcBtn = document.createElement('button'); mcBtn.textContent = '設主人公';
-      mcBtn.addEventListener('click', function () { builder.mc = e.code; renderBuilder(); });
+      mcBtn.addEventListener('click', function () { builder.mc = e.code; builderDirty = true; renderBuilder(); });
       row.appendChild(mcBtn);
     }
     row.appendChild(countBtns(e.code));
@@ -1562,7 +1589,7 @@ function renderSavedDecks() {
       '・' + (v.ok ? '合法' : '未合法') + '</span>';
     const btns = document.createElement('span'); btns.className = 'countBtns';
     const load = document.createElement('button'); load.textContent = '載入編輯';
-    load.addEventListener('click', function () { setBuilderFromDef(d, true); builderMsg('已載入「' + (d.name || '未命名') + '」編輯。'); });
+    load.addEventListener('click', function () { setBuilderFromDef(d, true); builderDirty = false; renderBuilder(); builderMsg('已載入「' + (d.name || '未命名') + '」編輯。'); });
     const del = document.createElement('button'); del.textContent = '刪除';
     del.addEventListener('click', function () {
       if (!confirm('刪除自訂牌組「' + (d.name || '未命名') + '」？')) return;
@@ -1601,25 +1628,19 @@ function initBuilder() {
     $(id).addEventListener('input', renderBuilder);
     $(id).addEventListener('change', renderBuilder);
   });
-  $('bName').addEventListener('input', function () { builder.name = $('bName').value; });
-  $('bMc').addEventListener('change', function () { builder.mc = $('bMc').value || null; renderBuilder(); });
-  $('toggleBuilder').addEventListener('click', function () {
-    const box = $('builder');
-    box.classList.toggle('hidden');
-    $('toggleBuilder').textContent = box.classList.contains('hidden') ? '開啟組牌器' : '收起組牌器';
-    if (!box.classList.contains('hidden')) { renderBuilder(); box.scrollIntoView({ behavior: 'smooth' }); }
-  });
+  $('bName').addEventListener('input', function () { builder.name = $('bName').value; builderDirty = true; const dh = $('builderDirtyHint'); if (dh) dh.textContent = '組牌器有未存檔修改：對戰將使用目前組的牌組（須合法）。'; });
+  $('bMc').addEventListener('change', function () { builder.mc = $('bMc').value || null; builderDirty = true; renderBuilder(); });
   $('bNew').addEventListener('click', function () {
-    setBuilderFromDef({ name: '', mc: null, cards: [] }, false);
+    setBuilderFromDef({ name: '', mc: null, cards: [] }, false); builderDirty = true; renderBuilder();
     builderMsg('已新增空白牌組。');
   });
   $('bClear').addEventListener('click', function () {
-    builder.counts = {}; builder.mc = null; renderBuilder();
+    builder.counts = {}; builder.mc = null; builderDirty = true; renderBuilder();
     builderMsg('已清空卡片（名稱保留）。');
   });
   $('bLoadTemplate').addEventListener('click', function () {
     const d = deckById($('bTemplate').value);
-    setBuilderFromDef({ name: (d.name_zh || d.id) + ' 改', mc: d.mc, cards: d.cards }, false);
+    setBuilderFromDef({ name: (d.name_zh || d.id) + ' 改', mc: d.mc, cards: d.cards }, false); builderDirty = true; renderBuilder();
     builderMsg('已載入 ' + d.id + ' 為範本，改完記得存檔。');
   });
   $('bSave').addEventListener('click', function () {
@@ -1637,7 +1658,7 @@ function initBuilder() {
     }
     if (!persistCustomDecks()) { builderMsg('⚠ 存檔失敗：瀏覽器 localStorage 不可用或已滿。'); return; }
     refreshDeckSelects(true);
-    ['deckP1', 'deckP2p'].forEach(function (id) { $(id).value = 'custom:' + def.id; refreshMcSelect(id, id + 'Mc'); });
+    $('deckP1').value = 'custom:' + def.id; refreshMcSelect('deckP1', 'deckP1Mc'); builderDirty = false;
     renderBuilder();
     const v = D.validateDeck(DATA.cards, def);
     builderMsg('已存檔「' + def.name + '」（' + D.totalCount(def) + '張）' +
@@ -1660,11 +1681,11 @@ function initBuilder() {
   $('bImport').addEventListener('click', function () {
     const r = D.decodeDeckCode($('bCode').value, DATA.cards);
     if (!r.ok) { builderMsg('⚠ 匯入失敗，未載入：' + r.errors.join('；')); return; }
-    setBuilderFromDef(r.deck, false);
+    setBuilderFromDef(r.deck, false); builderDirty = true; renderBuilder();
     const notes = r.warnings.concat(r.validation && !r.validation.ok ? ['合法性提醒：' + r.validation.errors.join('；')] : []);
     builderMsg('已匯入牌組碼（' + D.totalCount(r.deck) + '張），請確認後存檔。' + (notes.length ? ' ' + notes.join('；') : ''));
   });
-  renderBuilder();
+  loadBuilderFromSelection(); // 大廳預設顯示目前選的牌組，直接可組
 }
 
 loadData().then(wire).catch(function (e) {

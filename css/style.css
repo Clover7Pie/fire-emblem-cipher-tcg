@@ -183,3 +183,32 @@ header h1{font-size:1.05rem}
    （扣 5 個 gap），6 張必同時完整顯示；手牌更多時水平捲動，不擠出畫面。 */
 .handCards{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding-bottom:.15rem}
 .handCards .card{flex:0 0 min(var(--cardW),calc((100% - 2.25rem)/6));width:auto;height:auto;aspect-ratio:1/1.402;min-width:0}
+
+/* ---- v6.3 哥吉拉式版面：頂欄左標題+版本、右對戰入口；大廳直接組牌；雙場地紙對接 ---- */
+header{position:sticky;top:0;z-index:50;justify-content:flex-start}
+.brand{display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap;min-width:0}
+header h1 .version{color:var(--muted);font-size:.85rem;font-weight:600}
+#topNav{margin-left:auto;display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;justify-content:flex-end}
+#topNav #joinCode{width:5.2em;text-align:center;letter-spacing:.15em}
+#topNav .roomCode{font-size:1.15rem}
+body:has(> #game:not(.hidden)) #topNav{display:none}
+#menu{max-width:1440px;padding:.7rem 1rem 1rem}
+.battleSetup{display:flex;flex-wrap:wrap;gap:.5rem .9rem;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.55rem .8rem}
+.battleSetup label{display:flex;gap:.4rem;align-items:center;font-size:.92rem;white-space:nowrap}
+.battleSetup select{max-width:16rem;min-width:0}
+#builder{margin-top:.7rem}
+.helpBox{margin-top:.7rem;background:var(--panel);border:1px solid var(--border);border-radius:.7rem;padding:.6rem .9rem}
+.helpBox summary{cursor:pointer;color:var(--accent);font-weight:700}
+/* 雙場地紙：我方正向、對方旋轉180度，上下對接（對方絆帶靠上、前衛靠中央，與我方鏡像）。
+   透明度由 .05 提高到 .16 看得出是場地紙；區域底色同步調淡但保留對比，紙面文字不與UI打架。 */
+.boardBgImg,#boardBg{opacity:.16}
+.playerArea.opp .boardBgImg{transform:rotate(180deg)}
+.playerArea{background:#1c2029}
+.unitRow{background:rgba(23,26,33,.45)}
+.zoneBox{background:rgba(23,26,33,.62)}
+#boardWrap{gap:.35rem}
+@media (max-width:900px){
+  #topNav{margin-left:0;justify-content:flex-start}
+  .battleSetup label{flex:1 1 100%}
+  .battleSetup select{flex:1;max-width:none}
+}
