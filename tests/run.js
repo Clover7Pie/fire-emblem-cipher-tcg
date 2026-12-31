@@ -3338,9 +3338,21 @@ section('phase6.4 builder godzilla parity', function () {
   t('phase6.4 ui has hover/modal/zone/stack viewers',
     ['showHover','openCardModal','openZoneModal','openStackModal','choiceMinimized']
       .every(function (fn) { return ui.indexOf(fn) >= 0; }));
-  t('phase6.4 version 6.4', html.indexOf('v6.4') >= 0 && html.indexOf('?v=6.4') >= 0);
+  t('phase6.4 version 6.5', html.indexOf('v6.5') >= 0 && html.indexOf('?v=6.5') >= 0);
 });
 
+
+section('phase6.5 hide english/meta', function () {
+  const ui = require('fs').readFileSync(require('path').join(__dirname, '..', 'js', 'ui.js'), 'utf8');
+  const detail = ui.slice(ui.indexOf('function detailHtml'), ui.indexOf('function printingBarEl'));
+  t('phase6.5 detail no english/printings/auto tag',
+    ['name_en','title_en','text_en','symbol_en','印刷版本','已自動執行','c.type'].every(function (x) { return detail.indexOf(x) < 0; }));
+  t('phase6.5 detail keeps unimplemented warning', detail.indexOf('尚未實作') >= 0);
+  t('phase6.5 affinityLabel zh only',
+    ui.indexOf("return AFFINITY_ZH[a] || '';") >= 0);
+  t('phase6.5 no native card tooltip',
+    ui.indexOf("el.title = (c.name_zh") < 0 && ui.indexOf('b.title = pr') < 0);
+});
 
 console.log('\nassertions: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

@@ -353,20 +353,17 @@ function detailHtml(code) {
   const auto = E.effectsFor(state || { effects: DATA.effects }, code);
   let skills = '';
   (c.skills || []).forEach(function (s) {
-    skills += '<div class="skill"><b>' + esc(s.name_zh || '') + '</b> <span class="en">' + esc(s.name_en || '') + '</span>' +
-      '<div>' + esc(s.text_zh || '') + '</div><div class="en">' + esc(s.text_en || '') + '</div></div>';
+    skills += '<div class="skill"><b>' + esc(s.name_zh || '') + '</b>' +
+      '<div>' + esc(s.text_zh || '') + '</div></div>';
   });
-  return '<h4>' + esc(c.name_zh || '') + ' <span class="hint">' + esc(c.name_en || '') + '</span></h4>' +
-    '<div class="hint">' + esc(code) + '・' + esc(c.title_en || '') + '・' + esc(c.type || '') +
-    '<br>顏色 ' + esc(colorsText(c) || '-') + '（' + esc(((c.symbols && c.symbols.length) ? c.symbols : [c.symbol_en]).filter(Boolean).join(' / ')) + '）費用 ' + statText(c.deployCost, c.deployCostRaw) +
+  return '<h4>' + esc(c.name_zh || '') + '</h4>' +
+    '<div class="hint">' + esc(code) +
+    '<br>顏色 ' + esc(colorsText(c) || '-') + '・費用 ' + statText(c.deployCost, c.deployCostRaw) +
     (c.classChangeCost != null ? ' / 轉職費用 ' + c.classChangeCost : '') +
     '<br>戰鬥力 ' + statText(c.attack, c.attackRaw) + '・支援力 ' + statText(c.support, c.supportRaw) + '・射程 ' + esc(c.range || '-') +
-    ((c.affinities && c.affinities.length) ? '<br>屬性 ' + esc(c.affinities.map(affinityLabel).join('・')) : '') +
-    ((c.printings && c.printings.length > 1) ? '<br>印刷版本 ' + esc(c.printings.join(' / ')) + '（異圖數值效果相同，可用按鈕切換卡圖）' : '') + '</div>' +
+    ((c.affinities && c.affinities.length) ? '<br>屬性 ' + esc(c.affinities.map(affinityLabel).join('・')) : '') + '</div>' +
     skills +
-    (auto.length
-      ? '<p><span class="tag auto">已自動執行</span> ' + auto.map(function (a) { return esc(a.name_zh || a.name_en || a.id); }).join('、') + '</p>'
-      : '<p><span class="tag unimplemented">尚未實作</span> 此卡效果尚未實作，目前不會發動。</p>');
+    (auto.length ? '' : '<p><span class="tag unimplemented">尚未實作</span> 此卡效果尚未實作，目前不會發動。</p>');
 }
 function printingBarEl(code, onChange) {
   const c = DATA.cards[code]; const printings = D.printingOptions(c || {});
@@ -375,7 +372,7 @@ function printingBarEl(code, onChange) {
   const bar = document.createElement('div'); bar.className = 'printingBar';
   printings.forEach(function (pr, i) {
     const b = document.createElement('button');
-    b.textContent = String(i + 1); b.title = pr + (pr === code ? '（代表）' : '');
+    b.textContent = String(i + 1);
     if (pr === current) b.className = 'primary sel';
     b.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -429,7 +426,7 @@ function bindHover(el, code) {
   el.addEventListener('mousemove', moveHover);
   el.addEventListener('mouseleave', hideHover);
 }
-/* 點卡跳出完整資訊視窗：大圖+異圖1/2/3+完整中英效果+數值；
+/* 點卡跳出完整資訊視窗：大圖+異圖1/2/3+完整中文效果+數值；
    opts.builder=true 時視窗內可調數量/設主人公。 */
 function openCardModal(code, opts) {
   opts = opts || {};
@@ -526,7 +523,6 @@ function cardEl(code, opts) {
   const el = document.createElement('div');
   el.className = 'card' + (opts.mini ? ' mini' : '') + (opts.selected ? ' selected' : '') +
     (opts.targetable ? ' targetable' : '') + (opts.tapped ? ' tapped' : '') + (opts.big ? ' bigCard' : '');
-  el.title = (c.name_zh || c.name_en || code) + '（' + code + '）';
   el.innerHTML =
     '<div class="colorBand" style="background:' + (COLOR_HEX[c.color] || '#888') + '"></div>' +
     '<div class="cname">' + esc(c.name_zh || c.name_en || code) + '</div>' +
@@ -863,7 +859,7 @@ const AFFINITY_ZH = { Sword: '劍', Lance: '槍', Axe: '斧', Bow: '弓', Tome: 
   Beast: '獸', Flying: '飛行', Mounted: '騎馬', Armor: '重甲', Shuriken: '手裏劍',
   Dagger: '短劍', Brawl: '格鬥', Sharp: '銳利', Monster: '魔物',
   Medallion: '紋章', Male: '男性', Female: '女性' };
-function affinityLabel(a) { return AFFINITY_ZH[a] ? AFFINITY_ZH[a] + '（' + a + '）' : a; }
+function affinityLabel(a) { return AFFINITY_ZH[a] || ''; }
 /* 新 pendingChoice kind 的中文標籤（提示列前綴，讓玩家知道在選什麼；
    引擎 label 已含效果名與說明，此處只補類型）。 */
 const CHOICE_KIND_ZH = {
